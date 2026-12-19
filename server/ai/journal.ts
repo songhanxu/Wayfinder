@@ -2,7 +2,7 @@
 
 import type { BlockReason, ChatMessage, Goal, Habit, HabitUpdate, JournalEntry, ReviewOpening, ReviewWrapUp, Task, TaskUpdate } from '../../src/lib/types.ts';
 import { addDays, today, diffDays, weekStart, weekday } from '../../src/lib/date.ts';
-import { chatJSON } from '../llm.ts';
+import { canChat, chatJSON, llmInfo } from '../llm.ts';
 import { db, save, uid, userContext } from '../db.ts';
 import { goalProgress, looksFixed, planGoal } from './goal.ts';
 import { applyPlanOps, looksLikeReplan, planText, rulePlanOps, undoPlan, UNDO_INTENT, type PlanOp } from './replan.ts';
@@ -73,48 +73,42 @@ function checklistText(o: ReviewOpening): string {
 
 // ---------------- 对话中创建目标与习惯 ----------------
 
-const CREATE_VERB = /(?:新建|创建|建立|添加|新增|新加|设定|制定|养成|培养|(?:帮我|我想|我要|再|先)?(?:建|加|定|设|立)(?:个|一个|一项|一条)?)/;
+const CREATE_VERB = /(?:新建|创建|建立|添加|新增|新加|设定|制定|养成|培养|(?:帮我|我想|我要|再|先)(?:建|加|定|设|立)|(?:建|加|定|设|立)(?:个|一个|一项|一条))/;
 const CREATE_INTENT = new RegExp(`${CREATE_VERB.source}[^。！？\\n]{0,40}(?:习惯|目标|计划|flag)|(?:习惯|目标)[^，。！？\\n]{0,10}(?:新建|创建|建立|添加|设定)`, 'i');
 const META_QUESTION = /(?:怎么|如何|为什么|为啥|凭什么|刚刚|刚才|之前|是不是|有没有|能不能|可以吗).{0,16}(?:建|创建|添加|新增|新加|设定|拆|生成)|(?:建|创建|拆)的[吗呢呀？?]*$/;
-const ASK_FOLLOWUP = /(?:什么具体的?习惯|什么具体的?目标|想达成什么|什么时候前?完成|计划用多久|打算定在|几点起床|几点入睡|几点睡|每次坚持多久|抽出几个?小时|准备几周|准备几个月)/;
+const ASK_FOLLOWUP = /(?:什么具体的?习惯|什么具体的?目标|想达成什么|什么时候前?完成|计划用多久|打算定在|时间定在|什么目标或成果|截止日期|截止时间|几点起床|几点入睡|几点睡|每次坚持多久|抽出几个?小时|准备几周|准备几个月)/;
 
 interface CreationFlow {
   active: boolean;
   kind?: 'habit' | 'goal';
   userMessages: string[];
   text: string;
-  turns: number;
 }
 
-/** 提取当前未完成的“创建目标/习惯”多轮对话上下文；若上一轮已创建完成则开启新一轮 */
-function activeCreationFlow(messages: ChatMessage[]): CreationFlow {
+// 只沿相邻的“创建请求 → 追问 → 补充”回溯。助手的提问本身不能启动创建。
+function activeCreationFlow(messages: ChatMessage[], date: string): CreationFlow {
+  const last = messages.at(-1)?.content.trim() ?? '';
+  const inactive = { active: false, userMessages: [last], text: last };
   const userMessages: string[] = [];
-  let kind: 'habit' | 'goal' | undefined;
-  let foundIntent = false;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i];
-    if (m.role === 'assistant') {
-      if (i === 0) break;
-      if (/已经帮你|已为你|已经在你的清单|已经在你的成长计划/.test(m.content)) break;
-      if (ASK_FOLLOWUP.test(m.content)) {
-        foundIntent = true;
-        if (!kind) kind = /习惯|起床|入睡|每次坚持多久/.test(m.content) ? 'habit' : 'goal';
-      }
-      continue;
+  for (let i = messages.length - 1; i >= 0 && userMessages.length < 4; i -= 2) {
+    const message = messages[i];
+    if (message.role !== 'user') break;
+    const text = message.content.trim();
+    if (!text || META_QUESTION.test(text) || /取消|算了|先不|别建|不要建|不想|换个话题/.test(text)) break;
+    userMessages.unshift(text);
+    if (CREATE_INTENT.test(text)) {
+      const kind = /习惯/.test(text) && !/目标/.test(text) ? 'habit' : 'goal';
+      return { active: true, kind, userMessages, text: userMessages.join('\n') };
     }
-    userMessages.unshift(m.content);
-    if (CREATE_INTENT.test(m.content) && !META_QUESTION.test(m.content)) {
-      foundIntent = true;
-      if (!kind) kind = /习惯/.test(m.content) && !/目标/.test(m.content) ? 'habit' : 'goal';
-      const prevAssistant = i > 0 ? messages[i - 1] : undefined;
-      if (!prevAssistant || i - 1 === 0 || !ASK_FOLLOWUP.test(prevAssistant.content)) break;
-    }
+    const prev = messages[i - 1];
+    if (prev?.role !== 'assistant' || !ASK_FOLLOWUP.test(prev.content)) break;
+    if (/[?？]|吗[呀啊呢]?|为什么|怎么|什么|是谁|今天|刚才|昨天|聊聊/.test(text)) break;
+    // 对明确的时间追问，只有时间、频率或数量才能延续流程。
+    const asksTopic = /什么具体|想达成什么|什么目标或成果/.test(prev.content);
+    if (!asksTopic && !parseDeadline(text, date) && !parseWeeklyHours(text)
+        && !/点|\d[:：]\d|分钟|小时|页|公里|睡前|饭后|下班|早上|晚上/.test(text)) break;
   }
-  if (foundIntent) {
-    return { active: true, kind, userMessages, text: userMessages.join('\n'), turns: userMessages.length };
-  }
-  const lastUser = messages.filter((m) => m.role === 'user').pop()?.content || '';
-  return { active: false, userMessages: lastUser ? [lastUser] : [], text: lastUser, turns: 1 };
+  return inactive;
 }
 
 function cleanHabitTitle(raw: string): string {
@@ -493,20 +487,35 @@ function reflectionFallback(text: string): string {
   return '今天这段经历里，什么让你印象最深？';
 }
 
+/** 产品身份与运行配置由服务端直接回答，不交给模型猜测，也不触发清单操作。 */
+function assistantInfo(text: string): string | undefined {
+  const q = text.replace(/[\s，。？！,.?!]/g, '');
+  if (q.length <= 40 && /(?:你们?|路书|当前|现在|底层|背后|用的).{0,12}(?:什么|哪个|哪种|啥|哪款).{0,5}模型|(?:你们?|路书|当前|底层).{0,10}模型(?:是|叫|用).{0,4}(?:什么|哪个|啥|哪款)/.test(q)) {
+    return canChat() ? `我是路书，当前配置的云端模型是 ${llmInfo.model}。这条回答由路书直接提供。`
+      : '当前对话使用路书的本地规则，云端模型暂未启用或不可用。';
+  }
+  if (/^(?:请问)?你(?:到底)?是谁[啊呀呢吗]*$/.test(q)) return '我是路书，可以陪你聊今天的生活，也能帮你整理日记、安排目标。';
+  if (/^(?:我让你|请|麻烦)?你?(?:说句|说一句|说个|说点)话[呀啊吧呢呗]*$|^在吗[呀啊]?$/.test(q)) return '我在呢。很高兴见到你！';
+  if (/说一?句话.{0,5}记(?:下|了).{0,3}(?:啥|什么)/.test(q)) return '你只是让我说句话，不需要打卡。聊天记录和日记是分开的，保存日记要点“整理成日记”。';
+}
+
 export async function companionReply(messages: ChatMessage[], date = today()): Promise<string> {
+  const last = messages.at(-1);
+  if (last?.role !== 'user') return '我在听。';
+  const info = assistantInfo(last.content);
+  if (info) return info;
   const updated = tryUpdateRecentHabit(messages);
   if (updated) return updated;
 
-  const last = messages[messages.length - 1];
-  if (last?.role === 'user' && UNDO_INTENT.test(last.content.trim())) {
+  if (UNDO_INTENT.test(last.content.trim())) {
     const undone = undoPlan();
     if (undone) return `好，已经改回原来的安排了（撤销了：${undone.join('；')}）。`;
     // 不让模型“假装撤销”
     if (last.content.trim().length <= 12) return '最近半小时没有在聊天里改过计划，没有可以撤销的。打卡可以直接点上方清单里的圆圈改回来。';
   }
 
-  const lastText = last?.role === 'user' ? last.content : '';
-  const transcript = messages.map((m) => `${m.role === 'user' ? '用户' : 'AI'}：${m.content}`).join('\n');
+  const lastText = last.content;
+  const transcript = JSON.stringify({ history: messages.slice(0, -1).map(({ role, content }) => ({ role, content })), currentUserMessage: lastText });
   // 只聊生活时不提供清单和写入工具，也不让离线关键词匹配改动清单。
   if (isReflection(lastText)) {
     const chat = await chatJSON<{ reply: string }>(
@@ -517,9 +526,8 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
     return reply && !CHECKIN_REPLY.test(reply) ? reply : reflectionFallback(lastText);
   }
 
-  const flow = activeCreationFlow(messages);
+  const flow = activeCreationFlow(messages, date);
   const opening = reviewOpening(date);
-  const userTurns = messages.filter((m) => m.role === 'user');
   const existingGoals = db().goals.filter((g) => g.status === 'active').map((g) => `[${g.id}]「${g.title}」（截止 ${g.deadline}，每周 ${g.weeklyHours}h）`).join('；') || '无';
   const existingHabits = db().habits.map((h) => `「${h.title}」${h.target ? `（标准：${h.target}）` : ''}`).join('；') || '无';
 
@@ -527,11 +535,12 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
     `你是「路书」，帮用户把目标走到终点的 AI 伙伴，正在陪用户做每日复盘。语气温和、真诚，像朋友，不说教，不审问。
 
 【核心规则】
+只回答 currentUserMessage。history 只作背景，不重复执行旧请求。用户换话题时停止上一个流程，禁止把历史对话拼成目标或习惯。
 1. 顺着用户的话题聊，绝不硬拽回今日清单：
    - 开场白（第一条 AI 消息）已经问过今日任务和今日习惯了。
    - 如果用户说的是跟今日清单无关的事情（比如聊工作、心情、日常事件，或者让你帮忙建目标/习惯），请完全顺着用户当前说的内容回应，**严禁**在回复里再次追问、提醒或核对今日清单上未提及的任务或习惯（不要说“不过今天清单上还有两件事想跟你对一下”“顺便问下今天那个任务做了吗”这类话）。
    - 只有当用户自己主动提到清单里的某项任务没做、且没说原因时，才温和问一句原因（时间不够、太难、不想做还是有意外）。用户提到进展时给予具体肯定。
-2. 支持在聊天中建立「习惯」或「目标」（结合整段对话上下文判断）：
+2. 仅当用户明确要求建立「习惯」或「目标」，或正在紧接着补充该请求的必要信息时才进入创建流程：
    - 建立习惯（habit）：
      - 关键信息是「具体要养成什么习惯行为」（如“每天吃早饭”“每天早上 8:00 起床”“睡前看书 15 分钟”）。
      - 若缺失关键信息：例如只说“帮我建个习惯”、或只说“早起/早睡”但没说具体几点、或只说“运动/看书/学习”但没说具体做什么或每次多久，将 intent 设为 "ask_info"，在 reply 中温和询问缺失的信息。
@@ -548,7 +557,7 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
    - 清单已完成的事项，用户只是在补充细节、分享感受或提问时，按 chat 回应，不重复打卡。一般活动不代表特定习惯（如看书不等于使用微信读书）。
    - 只填用户这句话里明确说到的条目；用户说“都/全部/两个都”时才填清单里全部对应条目。不确定是哪一项时不要填，改用 "chat" 回应。
    - reply 里简短确认记下了哪些（会真实写入，不要说“已打卡”却不填 habitLogs/taskLogs），可以顺着聊一句。
-   - 同一句话里如果还说了别的事，也可以一起回应；即使 intent 是别的，只要用户明确说了清单里某项做到/没做到，也照样填 habitLogs / taskLogs。
+   - 同一句话里如果还说了别的事，也可以一起回应；明确汇报清单完成情况时使用 log。chat 和 ask_info 不要附带任何写入操作。
 4. 支持在聊天中直接改计划（下方“当前计划”里方括号是 id）：
    - 用户想挪日期、整体往后推、把某项移出计划、把太难的任务简化或拆小、加一项任务时，将 intent 设为 "replan"，在 planOps 里给出具体操作：
      - {"op":"move","taskId":"","due":"YYYY-MM-DD"}：把一项任务挪到某天
@@ -567,21 +576,29 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
     `今天日期：${date}\n${db().profile.permissions.useJournal ? userContext() : ''}\n已有目标：${existingGoals}\n已有习惯：${existingHabits}\n今日清单（方括号里是 id；仅在用户主动提到对应事项时参考，严禁主动追问未提及的事项）：\n${checklistText(opening)}\n当前计划（改计划时用，方括号里是 id）：\n${planText(date)}\n\n对话记录：\n${transcript}`,
   );
 
-  if (llm) {
-    const ops = Array.isArray(llm.planOps) ? llm.planOps : [];
-    if (llm.intent === 'replan' || ops.length) {
+  if (llm && typeof llm.reply === 'string') {
+    if ((llm.intent === 'create_goal' && flow.kind !== 'goal') ||
+        (llm.intent === 'create_habit' && flow.kind !== 'habit')) return fallbackReply(lastText);
+    // 普通问答与澄清不执行模型夹带的写操作。
+    if (llm.intent === 'chat' || llm.intent === 'ask_info') {
+      if (!flow.active && ASK_FOLLOWUP.test(llm.reply) && !/睡|起床|目标|习惯|计划/.test(lastText)) return fallbackReply(lastText);
+      if (!llm.reply.trim() || /(?:已|帮你|给你).{0,6}(?:打卡|勾上|记上|记下)/.test(llm.reply)) return fallbackReply(lastText);
+      return llm.reply.replace(/已经帮你|已为你/g, '我可以帮你');
+    }
+    if (llm.intent === 'replan') {
+      const ops = Array.isArray(llm.planOps) ? llm.planOps : [];
       const logged0 = applyChatLogs(date, Array.isArray(llm.habitLogs) ? llm.habitLogs : [], Array.isArray(llm.taskLogs) ? llm.taskLogs : []);
       let changes = applyPlanOps(ops, date, String(llm.planWhy || lastText).slice(0, 120), llm.planReason);
       if (!changes.length) changes = applyPlanOps(rulePlanOps(lastText, date), date, lastText.slice(0, 120));
       if (changes.length) return planReply(changes, `好，${logged0.length ? `先记上了${logged0.join('、')}；` : ''}已经帮你调整了：`);
-      if (llm.intent === 'replan') return llm.reply && !/已(经)?(帮你)?(调整|挪|推|改|移出|删)/.test(llm.reply) ? llm.reply : '想帮你调整，不过没确定是哪几项、要挪到哪天。可以说得具体一点吗？比如“把周三的听力挪到周六”或“这周的任务都往后推两天”。';
+      return llm.reply && !/已(经)?(帮你)?(调整|挪|推|改|移出|删)/.test(llm.reply) ? llm.reply : '想帮你调整，不过没确定是哪几项、要挪到哪天。可以说得具体一点吗？比如“把周三的听力挪到周六”或“这周的任务都往后推两天”。';
     }
     if (/(删掉|去掉|移出|拿掉|不要了|以后不做|不做了)/.test(lastText) && !/今天/.test(lastText)) {
       const dropped = applyPlanOps(rulePlanOps(lastText, date), date, lastText.slice(0, 120), 'too_hard');
       if (dropped.length) return planReply(dropped);
     }
-    const logged = applyChatLogs(date, Array.isArray(llm.habitLogs) ? llm.habitLogs : [], Array.isArray(llm.taskLogs) ? llm.taskLogs : []);
-    if (llm.intent === 'log' || logged.length) {
+    if (llm.intent === 'log') {
+      const logged = applyChatLogs(date, Array.isArray(llm.habitLogs) ? llm.habitLogs : [], Array.isArray(llm.taskLogs) ? llm.taskLogs : []);
       if (logged.length) {
         const ok = llm.reply && !/没(能|法|办法)(帮你)?(打卡|记)/.test(llm.reply);
         // 确认一定要说清楚记了什么；模型的回复里没提到“记/打卡”时，补一句
@@ -666,9 +683,6 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
         }
       }
     }
-    if (llm.intent === 'ask_info' && llm.reply) {
-      return llm.reply.replace(/已经帮你|已为你/g, '我可以帮你');
-    }
     if (llm.reply) return llm.reply;
   }
 
@@ -679,25 +693,16 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
   const r = ruleChatLogs(lastText, opening);
   const logged = applyChatLogs(date, r.habitLogs, r.taskLogs);
   if (logged.length) return `好，已经记上：${logged.join('、')}。还有什么想聊的吗？`;
-  return scriptedReply(messages, userTurns.map((m) => m.content).join('\n'));
+  return fallbackReply(lastText);
 }
 
-function scriptedReply(messages: ChatMessage[], userText: string): string {
-  const turn = messages.filter((m) => m.role === 'user').length;
-  const last = messages[messages.length - 1]?.content || '';
-  const neg = countHits(last, NEGATIVE) + countHits(last, STRESS);
-  const pos = countHits(last, POSITIVE);
-  const empathy = neg > pos ? '听起来今天挺不容易的。' : pos > 0 ? '真好，能感觉到你今天的状态不错。' : '嗯，我记下了。';
-
-  if (turn <= 1) {
-    if (/分歧|吵|矛盾|误会/.test(last)) return `${empathy}能多说说那次分歧吗？当时你们分别是怎么想的，现在回头看你的感受是什么？`;
-    if (neg > pos) return `${empathy}今天最消耗你的是哪件事？说出来会好受一点。`;
-    return `${empathy}今天还有什么想聊聊的事吗？`;
-  }
-  const askedSleep = messages.some((m) => m.role === 'assistant' && /睡/.test(m.content));
-  if (!askedSleep && !parseSleep(userText)) return `${empathy}昨晚大概几点睡的？今晚打算几点休息？`;
-  if (turn < 5) return `${empathy}如果明天只能做好一件事，你希望是什么？`;
-  return '谢谢你愿意和我聊这些。我已经大致了解了今天的情况，可以点下方的“整理成日记”，我会帮你提取要点、更新目标进度。';
+// 模型无有效结果时，不按轮数切换话题，也不声称已写入。
+function fallbackReply(text: string): string {
+  if (/[?？]|怎么|什么|为什么|吗$/.test(text)) return '我暂时没法回答这个问题。你可以稍后再问一次。';
+  if (/书|阅读/.test(text)) return reflectionFallback(text);
+  const neg = countHits(text, NEGATIVE) + countHits(text, STRESS);
+  if (neg > countHits(text, POSITIVE)) return '听起来挺不容易的。你愿意的话，可以接着说。';
+  return '我在听，你可以接着说。';
 }
 
 interface LLMExtract {

@@ -22,7 +22,7 @@ struct ReviewView: View {
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
-                ScrollView {
+                ScrollView(.vertical) {
                     LazyVStack(spacing: 14) {
                         if let o = opening, !o.tasks.isEmpty || !o.habits.isEmpty { checklist(o) }
                         if let w = wrapUp {
@@ -55,19 +55,21 @@ struct ReviewView: View {
                                 .controlSize(.small)
                         }
                         if let error = error ?? speech.error { Text(error).font(.footnote).foregroundStyle(Color.alertRed) }
-                        Color.clear.frame(height: 1).id("end")
+                        Color.clear.frame(maxWidth: .infinity).frame(height: 1).id("end")
                     }
                     .padding()
+                    .containerRelativeFrame(.horizontal)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .dismissKeyboardOnTap()
-                .onChange(of: messages.count) { _, _ in withAnimation { proxy.scrollTo("end") } }
+                .onChange(of: messages.count) { _, _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             }
             .background(Color.chatBg)
             .safeAreaInset(edge: .bottom) { composer }
             .navigationTitle("今日复盘")
             .safeAreaInset(edge: .top) {
                 Text("AI 生成与规则建议仅供参考").font(.caption2).foregroundStyle(.secondary).padding(.vertical, 3)
+                    .frame(maxWidth: .infinity).background(Color.chatBg)
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

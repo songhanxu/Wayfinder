@@ -269,7 +269,7 @@ struct PracticeView: View {
 
     var body: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("情境").font(.footnote).foregroundStyle(.secondary)
@@ -291,13 +291,14 @@ struct PracticeView: View {
                         } label: { Text("结束练习并评分").frame(maxWidth: .infinity) }
                             .buttonStyle(.borderedProminent).controlSize(.large)
                     }
-                    Color.clear.frame(height: 1).id("end")
+                    Color.clear.frame(maxWidth: .infinity).frame(height: 1).id("end")
                 }
                 .padding()
+                .containerRelativeFrame(.horizontal)
             }
-            .onChange(of: messages.count) { _, _ in withAnimation { proxy.scrollTo("end") } }
+            .onChange(of: messages.count) { _, _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             .dismissKeyboardOnTap()
-            .onChange(of: result?.id) { _, _ in withAnimation { proxy.scrollTo("end") } }
+            .onChange(of: result?.id) { _, _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
         }
         .background(Color.chatBg)
         .safeAreaInset(edge: .bottom) {

@@ -18,7 +18,7 @@ export interface LLMMessage {
   content: string;
 }
 
-function canChat() {
+export function canChat() {
   if (!llmEnabled) return false;
   const user = requestUserId();
   return user ? aiStatus(user).enabled : !production;

@@ -102,7 +102,7 @@ struct Ignored: Decodable {
 
 @MainActor
 final class Store: ObservableObject {
-    /// 正式版连正式域名；调试版默认连开发服务器，可以在“我的”里改
+    /// 模拟器默认连本机 8787；真机（含 Debug）默认连已备案 HTTPS 网关，可在“我的”里改
     #if DEBUG
     @AppStorage("debugServerURL") var serverURL = Store.defaultServer
     #else
@@ -110,10 +110,18 @@ final class Store: ObservableObject {
     #endif
 
     static var defaultServer: String {
-        #if DEBUG
+        #if targetEnvironment(simulator)
         return "http://localhost:8787"
         #else
-        return "https://api.lushu.space"
+        return "https://hanxusong.asia/wayfinder"
+        #endif
+    }
+
+    init() {
+        #if DEBUG && !targetEnvironment(simulator)
+        if serverURL == "http://localhost:8787" || serverURL == "http://127.0.0.1:8787" {
+            serverURL = Store.defaultServer
+        }
         #endif
     }
     @Published var state: AppState?

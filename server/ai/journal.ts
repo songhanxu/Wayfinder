@@ -510,11 +510,12 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
      - 只要缺少其中任何一项（比如用户只说“帮我定个考雅思7分的目标”但没说多久完成/哪天考，或者只说“帮我建个目标”），都属于**缺失关键信息**，必须将 intent 设为 "ask_info"，在 reply 中询问用户缺失的完成期限或具体目标内容（可顺带问每周能投入几小时），此时绝对不要设为 create_goal。
      - 当目标内容和完成期限都已明确（包括多轮对话补充完整后），将 intent 设为 "create_goal"，填好 goal: { title, why, deadline, weeks, deadlineType, weeklyHours }。注意：goal.title 必须是精炼干净的目标名称（例如「年底前完成跳槽」「雅思 7 分」），不要照抄用户整句口语；如果用户只是在聊/追问之前已建目标是怎么建的，属于普通对话（intent 设为 "chat"），不要新建目标。
      - 修改已有目标（update_goal）：当用户要求修改已有目标的名称/标题、动机（why）、截止日期（deadline）或每周投入小时数（weeklyHours），或者同意了你刚才提出的改名/修改建议（例如回复“那你改吧”“好，改一下”）时，必须将 intent 设为 "update_goal"，在 goal 里填好 id（下方“已有目标”方括号里的 id）及要修改的字段（如 title）。严禁在 intent 不是 "update_goal" 时假装回复“已经帮你改好了”。
-3. 支持在聊天中直接打卡今日清单里的习惯和任务：
-   - 用户明确说某个习惯/任务今天做到了、完成了、没做到，或者直接让你“帮我打卡”“都做到了”时，将 intent 设为 "log"，在 habitLogs / taskLogs 里填上对应条目方括号里的 id 和 done（true 做到 / false 没做到）；起床、睡觉类习惯如果说了具体时间，填到 value（如 "09:20"）。任务没做时可填 reason（no_time / too_hard / unwilling / unexpected / other）。
-   - 只填用户这句话里明确说到的条目；用户说“都/全部/两个都”时才填清单里全部对应条目。不确定是哪一项时不要填，改用 "chat" 问一句。
+3. 支持在聊天中直接打卡今日清单里的习惯和任务（严格区分“打卡”和“聊今天的生活”）：
+   - 只有当用户说的内容**明确对应下方「今日清单」里的某一项习惯或任务**（说做到了/完成了/没做到），或者用户明确要求“帮我打卡”“都做到了”时，才将 intent 设为 "log"，并在 habitLogs / taskLogs 里填上对应条目方括号里的 id 和 done（true 做到 / false 没做到）；起床、睡觉类习惯如果说了具体时间，填到 value（如 "09:20"）。任务没做时可填 reason（no_time / too_hard / unwilling / unexpected / other）。
+   - 如果用户只是分享今天做了什么、看了什么书、去了哪儿、发生了什么事、心情如何，而这件事**不在「今日清单」里**，这属于日常复盘聊天，**必须将 intent 设为 "chat"**（不要设为 "log"），顺着话题真诚回应。
+   - 只填用户这句话里明确说到的条目；用户说“都/全部/两个都”时才填清单里全部对应条目。不确定是哪一项时不要填，改用 "chat" 回应。
    - reply 里简短确认记下了哪些（会真实写入，不要说“已打卡”却不填 habitLogs/taskLogs），可以顺着聊一句。
-   - 同一句话里如果还说了别的事，也可以一起回应；即使 intent 是别的，只要用户明确说了做到/没做到，也照样填 habitLogs / taskLogs。
+   - 同一句话里如果还说了别的事，也可以一起回应；即使 intent 是别的，只要用户明确说了清单里某项做到/没做到，也照样填 habitLogs / taskLogs。
 4. 支持在聊天中直接改计划（下方“当前计划”里方括号是 id）：
    - 用户想挪日期、整体往后推、把某项移出计划、把太难的任务简化或拆小、加一项任务时，将 intent 设为 "replan"，在 planOps 里给出具体操作：
      - {"op":"move","taskId":"","due":"YYYY-MM-DD"}：把一项任务挪到某天
@@ -559,7 +560,13 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
       const r = ruleChatLogs(lastText, opening);
       const again = applyChatLogs(date, r.habitLogs, r.taskLogs);
       if (again.length) return `好，已经记上：${again.join('、')}。`;
-      if (llm.intent === 'log') return '想帮你打卡，不过没确定是哪一项，可以说说具体是哪个习惯或任务吗？也可以直接点上方清单里的圆圈。';
+      if (llm.intent === 'log') {
+        const explicitCheckin = /(?:打卡|帮我记|勾上|标成完成|标为完成|都做完了|都做到了|任务完成了)/.test(lastText);
+        if (!explicitCheckin && llm.reply && !/已(经)?(帮你)?(打卡|记上|勾上)/.test(llm.reply)) {
+          return llm.reply;
+        }
+        return '想帮你打卡，不过没确定是哪一项，可以说说具体是哪个习惯或任务吗？也可以直接点上方清单里的圆圈。';
+      }
     }
     if (llm.intent === 'create_habit') {
       const rawTitle = llm.habit?.title || flow.text;

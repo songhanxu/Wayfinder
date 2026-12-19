@@ -455,7 +455,7 @@ route('POST', '/api/goals/:id/tasks/:tid/reason', ({ params, body }) => {
 route('POST', '/api/journal/reply', async ({ body }) => {
   const s = db();
   // 聊天里可能新建了目标/习惯，或者直接打了卡：有变化时告诉客户端刷新
-  const snapshot = () => JSON.stringify([s.goals.map((g) => [g.id, g.tasks.map((t) => [t.status, t.reason, t.due, t.title, t.rescheduled, t.estimateHours])]), s.habits.map((h) => [h.id, h.title, h.cue, h.target, h.logs.length, h.logs.at(-1)])]);
+  const snapshot = () => JSON.stringify([s.goals.map((g) => [g.id, g.title, g.why, g.deadline, g.weeklyHours, g.tasks.map((t) => [t.status, t.reason, t.due, t.title, t.rescheduled, t.estimateHours])]), s.habits.map((h) => [h.id, h.title, h.cue, h.target, h.logs.length, h.logs.at(-1)])]);
   const snap = snapshot();
   const reply = await companionReply(messagesOf(body.messages), isDate(body.date) ? body.date : today());
   const nextSnap = snapshot();

@@ -371,7 +371,7 @@ function tryUpdateRecentHabit(messages: ChatMessage[]): string | null {
 }
 
 interface LLMCompanionTurn {
-  intent: 'chat' | 'ask_info' | 'create_habit' | 'update_habit' | 'create_goal' | 'log' | 'replan';
+  intent: 'chat' | 'ask_info' | 'create_habit' | 'update_habit' | 'create_goal' | 'update_goal' | 'log' | 'replan';
   reply: string;
   /** 改计划：挪日期、整体顺延、移出、简化、拆分 */
   planOps?: PlanOp[];
@@ -382,7 +382,7 @@ interface LLMCompanionTurn {
   habitLogs?: { id: string; done: boolean; value?: string }[];
   taskLogs?: { id: string; done: boolean; reason?: BlockReason }[];
   habit?: { title?: string; cue?: string; target?: string };
-  goal?: { title?: string; why?: string; deadline?: string; weeks?: number; deadlineType?: 'fixed' | 'flexible'; weeklyHours?: number };
+  goal?: { id?: string; title?: string; why?: string; deadline?: string; weeks?: number; deadlineType?: 'fixed' | 'flexible'; weeklyHours?: number };
 }
 
 /** 聊天中直接打卡：习惯记为 journal 来源（手动打过的不覆盖），任务直接标记。返回实际改动的条目 */
@@ -485,14 +485,10 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
   }
 
   const flow = activeCreationFlow(messages);
-  // 明确处于“创建习惯/目标”流程时直接走结构化处理：缺失信息毫秒级追问，创建目标只调用一次 planGoal
-  if (flow.active) {
-    return ruleHandleCreation(flow, date);
-  }
 
   const opening = reviewOpening(date);
   const userTurns = messages.filter((m) => m.role === 'user');
-  const existingGoals = db().goals.filter((g) => g.status === 'active').map((g) => `「${g.title}」（截止 ${g.deadline}）`).join('；') || '无';
+  const existingGoals = db().goals.filter((g) => g.status === 'active').map((g) => `[${g.id}]「${g.title}」（截止 ${g.deadline}，每周 ${g.weeklyHours}h）`).join('；') || '无';
   const existingHabits = db().habits.map((h) => `「${h.title}」${h.target ? `（标准：${h.target}）` : ''}`).join('；') || '无';
 
   const llm = await chatJSON<LLMCompanionTurn>(
@@ -513,6 +509,7 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
      - 关键信息必须同时具备两项：①「具体要达成的目标内容（title）」；②「截止日期或持续周期（deadline 或 weeks，如“12周”“3个月”“年底前”“2027-01-31”）」。
      - 只要缺少其中任何一项（比如用户只说“帮我定个考雅思7分的目标”但没说多久完成/哪天考，或者只说“帮我建个目标”），都属于**缺失关键信息**，必须将 intent 设为 "ask_info"，在 reply 中询问用户缺失的完成期限或具体目标内容（可顺带问每周能投入几小时），此时绝对不要设为 create_goal。
      - 当目标内容和完成期限都已明确（包括多轮对话补充完整后），将 intent 设为 "create_goal"，填好 goal: { title, why, deadline, weeks, deadlineType, weeklyHours }。注意：goal.title 必须是精炼干净的目标名称（例如「年底前完成跳槽」「雅思 7 分」），不要照抄用户整句口语；如果用户只是在聊/追问之前已建目标是怎么建的，属于普通对话（intent 设为 "chat"），不要新建目标。
+     - 修改已有目标（update_goal）：当用户要求修改已有目标的名称/标题、动机（why）、截止日期（deadline）或每周投入小时数（weeklyHours），或者同意了你刚才提出的改名/修改建议（例如回复“那你改吧”“好，改一下”）时，必须将 intent 设为 "update_goal"，在 goal 里填好 id（下方“已有目标”方括号里的 id）及要修改的字段（如 title）。严禁在 intent 不是 "update_goal" 时假装回复“已经帮你改好了”。
 3. 支持在聊天中直接打卡今日清单里的习惯和任务：
    - 用户明确说某个习惯/任务今天做到了、完成了、没做到，或者直接让你“帮我打卡”“都做到了”时，将 intent 设为 "log"，在 habitLogs / taskLogs 里填上对应条目方括号里的 id 和 done（true 做到 / false 没做到）；起床、睡觉类习惯如果说了具体时间，填到 value（如 "09:20"）。任务没做时可填 reason（no_time / too_hard / unwilling / unexpected / other）。
    - 只填用户这句话里明确说到的条目；用户说“都/全部/两个都”时才填清单里全部对应条目。不确定是哪一项时不要填，改用 "chat" 问一句。
@@ -532,7 +529,7 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
 5. 普通日常对话将 intent 设为 "chat"，每次回复 1-3 句话：先回应用户说的事或感受，再顺着当前话题自然交流。当用户把今天的情况聊得差不多时，可以温和提醒点下方的“整理成日记”。不要编造用户没说过的事。
 
 输出 JSON 格式：
-{"intent":"chat"|"ask_info"|"create_habit"|"update_habit"|"create_goal"|"log"|"replan","reply":"给用户的回复","planOps":[],"planWhy":"","planReason":"","habitLogs":[{"id":"","done":true,"value":""}],"taskLogs":[{"id":"","done":true,"reason":""}],"habit":{"title":"","cue":"","target":""},"goal":{"title":"","why":"","deadline":"YYYY-MM-DD","weeks":12,"deadlineType":"fixed"|"flexible","weeklyHours":6}}`,
+{"intent":"chat"|"ask_info"|"create_habit"|"update_habit"|"create_goal"|"update_goal"|"log"|"replan","reply":"给用户的回复","planOps":[],"planWhy":"","planReason":"","habitLogs":[{"id":"","done":true,"value":""}],"taskLogs":[{"id":"","done":true,"reason":""}],"habit":{"title":"","cue":"","target":""},"goal":{"id":"","title":"","why":"","deadline":"YYYY-MM-DD","weeks":12,"deadlineType":"fixed"|"flexible","weeklyHours":6}}`,
     `今天日期：${date}\n${db().profile.permissions.useJournal ? userContext() : ''}\n已有目标：${existingGoals}\n已有习惯：${existingHabits}\n今日清单（方括号里是 id；仅在用户主动提到对应事项时参考，严禁主动追问未提及的事项）：\n${checklistText(opening)}\n当前计划（改计划时用，方括号里是 id）：\n${planText(date)}\n\n对话记录：\n${messages.map((m) => `${m.role === 'user' ? '用户' : 'AI'}：${m.content}`).join('\n')}`,
   );
 
@@ -601,6 +598,38 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
       const { goal, isNew } = await createGoalFromChat(title, deadline, { why: llm.goal?.why, deadlineType, weeklyHours });
       if (!isNew) return `目标「${goal.title}」已经在你的成长计划里啦，可以在“成长”页查看详情。`;
       return `已经帮你创建好目标「${goal.title}」（截止 ${goal.deadline}，每周投入 ${goal.weeklyHours} 小时），并拆解了 ${goal.milestones.length} 个阶段、${goal.tasks.length} 项任务，可以在“成长”页查看完整计划啦！`;
+    }
+    if (llm.intent === 'update_goal') {
+      const s = db();
+      const active = s.goals.filter((g) => g.status === 'active');
+      const target =
+        (llm.goal?.id ? active.find((g) => g.id === llm.goal?.id) : undefined)
+        || (active.length === 1 ? active[0] : undefined)
+        || active[active.length - 1];
+      if (target) {
+        const changes: string[] = [];
+        const nextTitle = cleanGoalTitle(llm.goal?.title || '');
+        if (nextTitle && nextTitle.length >= 2 && nextTitle !== target.title) {
+          target.title = nextTitle.slice(0, 100);
+          changes.push(`名称改为「${target.title}」`);
+        }
+        if (llm.goal?.why && llm.goal.why.trim() && llm.goal.why.trim() !== target.why) {
+          target.why = llm.goal.why.trim().slice(0, 300);
+          changes.push('更新了目标动机');
+        }
+        if (llm.goal?.deadline && /^\d{4}-\d{2}-\d{2}$/.test(llm.goal.deadline) && llm.goal.deadline !== target.deadline) {
+          target.deadline = llm.goal.deadline;
+          changes.push(`截止日改为 ${target.deadline}`);
+        }
+        if (typeof llm.goal?.weeklyHours === 'number' && llm.goal.weeklyHours >= 1 && llm.goal.weeklyHours <= 40 && llm.goal.weeklyHours !== target.weeklyHours) {
+          target.weeklyHours = llm.goal.weeklyHours;
+          changes.push(`每周投入改为 ${target.weeklyHours} 小时`);
+        }
+        if (changes.length) {
+          save();
+          return llm.reply || `已经帮你更新目标：${changes.join('，')}。`;
+        }
+      }
     }
     if (llm.intent === 'ask_info' && llm.reply) {
       return llm.reply.replace(/已经帮你|已为你/g, '我可以帮你');

@@ -19,7 +19,7 @@ async function load() {
   const t = new URLSearchParams(location.hash.slice(1)).get('t');
   if (t) { sessionStorage.setItem('lushu-token', t); history.replaceState(null, '', location.pathname); }
   const token = sessionStorage.getItem('lushu-token') || localStorage.getItem('lushu.session');
-  const r = await fetch('/api/public/records', { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+  const r = await fetch('./api/public/records', { headers: token ? { Authorization: 'Bearer ' + token } : {} });
   if (r.status === 403) throw new Error('请先进入路书，阅读并确认最新的隐私政策。');
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || '加载失败');
   return r.json();

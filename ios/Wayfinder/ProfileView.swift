@@ -4,7 +4,6 @@ struct ProfileView: View {
     @EnvironmentObject var store: Store
     @State private var loggingIn = false
     @State private var legal: LegalView.Page?
-    @State private var showRecords = false
     #if DEBUG
     @State private var versionTaps = 0
     @State private var showDeveloper = false
@@ -103,9 +102,6 @@ struct ProfileView: View {
                     }
 
                     Section {
-                        Button { showRecords = true } label: {
-                            actionRow("globe", .teal, "在网页上查看我的记录")
-                        }
                         if !store.demo {
                             AsyncButton { try await store.act("/demo") } label: {
                                 actionRow("eyes", .indigo, "查看示例数据")
@@ -160,7 +156,6 @@ struct ProfileView: View {
                 .navigationTitle("我的")
                 .sheet(isPresented: $loggingIn) { PhoneLoginView() }
                 .sheet(item: $legal) { LegalView(page: $0) }
-                .sheet(isPresented: $showRecords) { RecordsWebView() }
                 #if DEBUG
                 .sheet(isPresented: $showDeveloper) { DeveloperSettingsSheet() }
                 // 调试用：启动参数 -login YES 直接打开登录页，方便截图

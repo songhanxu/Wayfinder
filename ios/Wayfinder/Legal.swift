@@ -112,19 +112,3 @@ struct PrivacyGateView: View {
         .sheet(item: $doc) { LegalView(page: $0) }
     }
 }
-
-/// 网页版“我的记录”：在 App 内打开，token 放在地址的 # 后面，不经过 Safari、不进浏览历史
-struct RecordsWebView: View {
-    @EnvironmentObject var store: Store
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            WebDoc(url: store.api.documentURL("/records.html" + (store.token.map { "#t=" + ($0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "") } ?? "")))
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle("我的记录")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-        }
-    }
-}

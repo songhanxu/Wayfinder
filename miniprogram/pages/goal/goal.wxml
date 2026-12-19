@@ -1,0 +1,116 @@
+<import src="/templates/task.wxml" />
+<view class="page" wx:if="{{vm && vm.missing}}"><view class="empty sub">目标不存在</view></view>
+
+<view class="page" wx:elif="{{vm}}">
+  <view class="group" style="margin-top:16rpx">
+    <view class="row top">
+      <view class="grow stack" style="gap:12rpx">
+        <view style="display:flex;justify-content:space-between" class="foot"><text>{{vm.meta}}</text><text>{{vm.deadline}}</text></view>
+        <view style="display:flex;gap:16rpx;align-items:center">
+          <view class="tag {{vm.fixed ? 'red' : ''}}">{{vm.fixed ? '截止日不能改' : '截止日可以调整'}}</view>
+          <view class="foot link" bindtap="toggleType">{{vm.fixed ? '改为可以调整' : '改为不能改'}}</view>
+        </view>
+        <view class="num">{{vm.rate}}%</view>
+        <canvas type="2d" id="route" style="width:100%;height:300rpx" />
+        <view class="caption" style="display:flex;gap:24rpx">
+          <text><text style="color:#c7c7cc">┅</text> 计划</text>
+          <text><text class="green">━</text> 实际</text>
+        </view>
+      </view>
+    </view>
+  </view>
+  <view class="sec-foot" wx:if="{{vm.why}}">因为：{{vm.why}}</view>
+
+  <block wx:if="{{vm.adj}}">
+    <view class="sec-head"><text>✦ 诊断结果 · {{vm.adj.trigger}}</text></view>
+    <view class="group">
+      <view class="row top">
+        <view class="grow stack">
+          <view><view class="tag amber">主要原因：{{vm.adj.cause}}</view></view>
+          <view>{{vm.adj.diagnosis.explanation}}</view>
+          <view class="disclose" bindtap="toggleEvidence"><text>依据</text><view class="chevron {{showEvidence ? 'open' : ''}}" /></view>
+          <view class="bullets" wx:if="{{showEvidence}}"><view class="bullet foot" wx:for="{{vm.adj.diagnosis.evidence}}" wx:key="*this">{{item}}</view></view>
+        </view>
+      </view>
+      <view class="row top">
+        <view class="grow stack">
+          <view class="headline">{{vm.adj.proposal.summary}}</view>
+          <view class="bullets"><view class="bullet sub" wx:for="{{vm.adj.proposal.changes}}" wx:key="*this">{{item}}</view></view>
+          <view class="foot" wx:if="{{vm.adj.proposal.addTasks.length}}">将重新安排 {{vm.adj.proposal.addTasks.length}} 项任务</view>
+          <view class="btn-row" style="margin-top:8rpx">
+            <button class="btn" style="flex:1" hover-class="btn-hover" data-accept="1" loading="{{busy === 'accept'}}" bindtap="decide">采纳调整</button>
+            <button class="btn ghost" style="flex:1" hover-class="btn-hover" data-accept="0" loading="{{busy === 'keep'}}" bindtap="decide">保持原计划</button>
+          </view>
+        </view>
+      </view>
+    </view>
+  </block>
+  <view class="group" style="margin-top:32rpx" wx:elif="{{vm.status === 'active'}}">
+    <view class="row">
+      <view class="grow"><view class="headline">{{vm.missedHead}}</view><view class="sub">{{vm.missedSub}}</view></view>
+    </view>
+    <view class="row text-btn" hover-class="row-hover" bindtap="diagnose">{{busy === 'diagnose' ? '正在分析…' : '✦ 分析原因并调整计划'}}</view>
+  </view>
+
+  <block wx:if="{{factors.length}}">
+    <view class="sec-head"><text>影响因素</text></view>
+    <view class="group">
+      <view class="row" wx:for="{{factors}}" wx:key="label">
+        <view class="grow">{{item.label}}</view>
+        <view class="value foot">{{item.detail}}</view>
+      </view>
+    </view>
+    <view class="sec-foot">来自近四周的复盘。</view>
+  </block>
+
+  <view class="sec-head"><text>可行性分析</text></view>
+  <view class="group">
+    <view class="row">
+      <view class="ring" style="background:conic-gradient({{vm.feas.color}} {{vm.feas.score}}%, var(--fill) 0)"><view class="ring-in">{{vm.feas.score}}</view></view>
+      <view class="grow"><view class="headline">{{vm.feas.verdict}}</view><view class="foot">基于你的背景、可投入时间和同类目标的经验估算</view></view>
+    </view>
+    <view class="row top" wx:if="{{vm.feas.strengths.length}}"><view class="grow stack"><view class="foot">有利条件</view><view class="bullets"><view class="bullet sub" wx:for="{{vm.feas.strengths}}" wx:key="*this">{{item}}</view></view></view></view>
+    <view class="row top" wx:if="{{vm.feas.gaps.length}}"><view class="grow stack"><view class="foot">需要补足</view><view class="bullets"><view class="bullet sub" wx:for="{{vm.feas.gaps}}" wx:key="*this">{{item}}</view></view></view></view>
+    <view class="row top" wx:if="{{vm.feas.risks.length}}"><view class="grow stack"><view class="foot">风险</view><view class="bullets"><view class="bullet sub" wx:for="{{vm.feas.risks}}" wx:key="*this">{{item}}</view></view></view></view>
+  </view>
+
+  <block wx:for="{{vm.milestones}}" wx:for-item="m" wx:key="id">
+    <view class="sec-head">
+      <text><text class="{{m.on ? 'green' : ''}}">{{m.icon}}</text> {{m.title}}</text>
+      <text>{{m.range}}</text>
+    </view>
+    <view class="group">
+      <view class="row sub" wx:if="{{!m.tasks.length}}">推进中滚动规划</view>
+      <template is="task" wx:for="{{m.tasks}}" wx:key="id" data="{{t: item}}" />
+    </view>
+  </block>
+  <view class="group" style="margin-top:24rpx"><view class="row text-btn" hover-class="row-hover" bindtap="addTask">＋ 添加任务</view></view>
+  <view class="sec-foot">长按任务可以跳过。</view>
+
+  <block wx:if="{{vm.history.length}}">
+    <view class="sec-head"><text>航线修正记录</text></view>
+    <view class="group">
+      <view class="row top" wx:for="{{vm.history}}" wx:key="id">
+        <view class="grow stack">
+          <view style="display:flex;justify-content:space-between"><view class="tag amber">{{item.cause}}</view><view class="caption">{{item.meta}}</view></view>
+          <view>{{item.summary}}</view>
+        </view>
+      </view>
+    </view>
+  </block>
+
+  <view class="sec-head"><text>阶段总结</text></view>
+  <view class="group">
+    <view class="row" hover-class="row-hover" wx:for="{{vm.reports}}" wx:key="id" data-id="{{item.id}}" bindtap="openReport">
+      <view class="grow"><view>{{item.range}}</view><view class="foot one-line">{{item.text}}</view></view>
+      <view class="chevron" />
+    </view>
+    <view class="row text-btn" hover-class="row-hover" bindtap="makeReport">{{busy === 'report' ? '正在生成…' : '生成阶段总结'}}</view>
+  </view>
+
+  <view class="group" style="margin-top:48rpx">
+    <view class="row text-btn" hover-class="row-hover" bindtap="pause">{{vm.status === 'paused' ? '恢复目标' : '暂停目标'}}</view>
+    <view class="row text-btn" hover-class="row-hover" wx:if="{{vm.status !== 'done'}}" bindtap="finish">标记达成</view>
+    <view class="row text-btn danger" hover-class="row-hover" bindtap="remove">删除目标</view>
+  </view>
+</view>

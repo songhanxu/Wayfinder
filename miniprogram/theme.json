@@ -1,0 +1,4 @@
+{
+  "light": {"navBg": "#f2f2f7", "navText": "black", "bg": "#f2f2f7", "bgText": "dark", "tabBg": "#f9f9f9", "tabBorder": "black", "chatBg": "#ededed"},
+  "dark": {"navBg": "#000000", "navText": "white", "bg": "#000000", "bgText": "light", "tabBg": "#161616", "tabBorder": "white", "chatBg": "#111111"}
+}

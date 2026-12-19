@@ -1,0 +1,48 @@
+<view class="page" wx:if="{{vm && vm.missing}}"><view class="empty sub">习惯不存在</view></view>
+<view class="page" wx:elif="{{vm}}">
+  <view class="sec-head"><text>今天</text></view>
+  <view class="group">
+    <view class="row">
+      <view class="btn-row grow">
+        <button class="btn {{vm.today === 'done' ? '' : 'ghost'}}" style="flex:1" hover-class="btn-hover" data-v="1" bindtap="log">{{vm.today === 'done' ? '✓ ' : ''}}做到了</button>
+        <button class="btn {{vm.today === 'miss' ? 'danger' : 'gray'}}" style="flex:1" hover-class="btn-hover" data-v="0" bindtap="log">{{vm.today === 'miss' ? '✕ ' : ''}}没做到</button>
+      </view>
+    </view>
+  </view>
+  <view class="sec-foot">{{vm.foot}}</view>
+
+  <block wx:if="{{vm.logs.length}}">
+    <view class="sec-head"><text>最近记录</text></view>
+    <view class="group">
+      <view class="row" wx:for="{{vm.logs}}" wx:key="date">
+        <view class="grow">
+          <view class="{{item.done ? 'sub' : 'red'}}">{{item.text}}</view>
+          <view class="caption" wx:if="{{item.mood}}">{{item.mood}}</view>
+        </view>
+        <view class="value foot">{{item.date}}</view>
+      </view>
+    </view>
+  </block>
+
+  <view class="sec-head"><text>重新设计</text></view>
+  <view class="group">
+    <block wx:if="{{vm.redesign}}">
+      <view class="row top"><view class="grow stack"><view class="foot">分析</view><view class="bullets"><view class="bullet sub" wx:for="{{vm.redesign.analysis}}" wx:key="*this">{{item}}</view></view></view></view>
+      <view class="row top"><view class="grow stack"><view class="foot">新的方案</view><view class="bullets"><view class="bullet sub" wx:for="{{vm.redesign.plan}}" wx:key="*this">{{item}}</view></view></view></view>
+      <view class="row top" wx:if="{{vm.redesign.changes}}">
+        <view class="grow stack">
+          <view class="foot">采用后，这个习惯会变成</view>
+          <view wx:if="{{vm.redesign.newTitle}}">习惯：{{vm.redesign.newTitle}}</view>
+          <view wx:if="{{vm.redesign.newTarget}}">标准：{{vm.redesign.newTarget}}</view>
+          <view wx:if="{{vm.redesign.newCue}}">触发：{{vm.redesign.newCue}}</view>
+          <view class="green" wx:if="{{vm.redesign.applied}}">✓ {{vm.redesign.applied}}</view>
+          <button class="btn" wx:else style="margin-top:8rpx" hover-class="btn-hover" loading="{{busy === 'apply'}}" bindtap="apply">采用这个方案</button>
+        </view>
+      </view>
+    </block>
+    <view class="row text-btn" hover-class="row-hover" bindtap="redesign">{{busy === 'redesign' ? '正在分析…' : vm.hasRedesign ? '✦ 再分析一次' : '✦ 分析并重新设计'}}</view>
+  </view>
+  <view class="sec-foot">连续做不到时，与其加更多提醒，不如把习惯设计得更容易做到。</view>
+
+  <view class="group" style="margin-top:48rpx"><view class="row text-btn danger" hover-class="row-hover" bindtap="remove">删除习惯</view></view>
+</view>

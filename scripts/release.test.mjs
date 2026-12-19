@@ -1,0 +1,175 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, readdirSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawn, execFileSync } from 'node:child_process';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import vm from 'node:vm';
+
+async function start(t, options = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'lushu-test-'));
+  const env = { PATH: process.env.PATH, LUSHU_TEST: '1', DATA_FILE: join(dir, 'legacy.json'),
+    DB_FILE: join(dir, 'db.sqlite'), NODE_ENV: 'production', AUTH_REQUIRED: '0',
+    HOST: '127.0.0.1', PORT: '0', BACKUP_DIR: join(dir, 'backups'), ...options };
+  const service = spawn(process.execPath, ['--experimental-strip-types', '--experimental-sqlite', '--no-warnings', 'server/index.ts', '--serve-dist'], {env});
+  service.stderr.pipe(process.stderr);
+  t.after(async () => {
+    if (service.exitCode == null && service.signalCode == null) {
+      const closed = once(service, 'close');
+      service.kill();
+      await closed;
+    }
+    rmSync(dir, {recursive:true, force:true});
+  });
+  const [line] = await once(service.stdout, 'data', {signal: AbortSignal.timeout(8000)});
+  const base = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  async function api(path, token, body, method, status = 200) {
+    const res = await fetch(base + '/api/' + path, {
+      method: method || (body ? 'POST' : 'GET'),
+      headers: { 'Content-Type':'application/json', ...(token && {Authorization:'Bearer ' + token}) },
+      body: body && JSON.stringify(body),
+    });
+    const data = await res.json();
+    assert.equal(res.status, status, path + ' ' + (data.error || res.status));
+    return data;
+  }
+  async function guest(deviceId) {
+    const session = await api('auth/anonymous', null, {deviceId});
+    const info = await api('account', session.token);
+    assert.equal(info.loggedIn, false);
+    assert.equal(info.anonymous, true);
+    if (!info.privacyAccepted) await api('account/privacy', session.token, {version:info.privacyVersion});
+    return {...session, version:info.privacyVersion};
+  }
+  return {base, api, guest, env, dir};
+}
+
+test('production: anonymous isolation, consent, deletion and routing', async t => {
+  const {base,api,guest} = await start(t, {SMS_DEV_MODE:'1',OPERATOR_NAME:'路书测试'});
+  for (const path of ['state','export','account']) await api(path,null,null,'GET',401);
+  assert.equal((await api('public/records')).loggedIn, false);
+  const {token} = await api('auth/anonymous', null, {});
+  await api('state',token,null,'GET',403);
+  await api('account/privacy',token,{version:'old'},'POST',400);
+  const a = await guest(), b = await guest();
+  assert.notEqual(a.userId,b.userId);
+  assert.equal((await guest(a.deviceId)).userId,a.userId);
+  await api('profile',a.token,{name:'example'},'PUT');
+  assert.equal((await api('state',b.token)).state.profile.name,'');
+  assert.equal((await api('state',b.token)).state.profile.permissions.useFinance,false);
+  assert.equal((await api('export',a.token)).profile.name,'example');
+  const response = await api('auth/sms/send',a.token,{phone:'13900000000'},'POST',503);
+  assert.ok(!response.devCode);
+  await api('account',a.token,null,'DELETE');
+  await api('state',a.token,null,'GET',401);
+  await api('state',b.token);
+  for (const [path,pattern] of [['/',/开始使用路书/],['/records.html',/我的记录 · 路书/],['/legal/privacy.html',/路书测试/],['/legal/terms.json',/paragraphs/]]) {
+    const r=await fetch(base+path);
+    assert.equal(r.status,200);
+    assert.match(await r.text(),pattern);
+  }
+});
+
+test('financial goal suggestions honor explicit consent and withdrawal', async t => {
+  const {api,guest} = await start(t);
+  const {token} = await guest();
+  const acceptsIncome = async () => (await api('goals/suggestions', token))
+    .some(s => s.reason.includes('按你的收入'));
+  const initial = await api('profile',token,{annualIncome: 24, monthlyExpense: 1,
+    permissions:{useFinance:'false', useJournal:false}},'PUT');
+  assert.equal(initial.permissions.useFinance,false);
+  assert.equal(await acceptsIncome(),false);
+  await api('profile',token,{permissions:{useFinance:true}},'PUT');
+  assert.equal(await acceptsIncome(),true);
+  const updated = await api('profile',token,{permissions:{useFinance:false}},'PUT');
+  assert.equal(updated.permissions.useJournal,false);
+  assert.equal(await acceptsIncome(),false);
+});
+
+test('mock SMS: upgrade preserves guest data and revokes previous sessions', async t => {
+  const {api,guest} = await start(t, {NODE_ENV:'development',AUTH_REQUIRED:'1'});
+  const a = await guest();
+  const old = await guest(a.deviceId);
+  await api('profile',a.token,{name:'guest'},'PUT');
+  const phone = '13900000000';
+  const {devCode} = await api('auth/sms/send',a.token,{phone});
+  const account = await api('auth/sms/login',a.token,{phone,code:devCode});
+  assert.ok(account.claimed);
+  assert.equal((await api('account',account.token)).loggedIn,true);
+  assert.equal((await api('state',account.token)).state.profile.name,'guest');
+  await api('state',old.token,null,'GET',401);
+  await api('auth/logout',account.token,{});
+  await api('state',account.token,null,'GET',401);
+  assert.notEqual((await guest(a.deviceId)).userId,a.userId);
+});
+
+test('cloud AI: opt-in, withdrawal, per-user and shared quotas, local fallback', async t => {
+  let calls = 0;
+  const model = createServer((req,res) => {
+    calls++;
+    res.writeHead(200, {'Content-Type':'application/json'});
+    res.end(JSON.stringify({choices:[{message:{content:'{"suggestions":[]}'}}],usage:{total_tokens:15}}));
+  });
+  model.listen(0,'127.0.0.1');
+  await once(model,'listening');
+  t.after(()=>model.close());
+  const {api,guest} = await start(t, {NODE_ENV:'development',AUTH_REQUIRED:'1',LLM_API_KEY:'mock',LLM_PROVIDER:'Test',
+    LLM_BASE_URL:'http://127.0.0.1:'+model.address().port, AI_GUEST_DAILY:'2', AI_TOTAL_TOKENS:'45'});
+  const a = await guest(), b = await guest();
+  const allow = (x,enabled) => api('account/ai',x.token,{enabled,version:x.version,provider:'Test'});
+  const suggest = x => api('goals/suggestions',x.token);
+  await suggest(a);
+  assert.equal(calls,0);
+  await allow(a,true);
+  await suggest(a);
+  assert.equal(calls,1);
+  await allow(a,false);
+  await suggest(a);
+  assert.equal(calls,1);
+  await allow(a,true);
+  await suggest(a);
+  await suggest(a);
+  assert.equal(calls,2);
+  await allow(b,true);
+  await suggest(b);
+  await suggest(b);
+  assert.equal(calls,3);
+  assert.equal((await api('account',b.token)).aiRemaining,0);
+});
+
+test('SQLite: snapshot while running, checked restore and no overwrite',async t => {
+  const {guest,env,dir}=await start(t);
+  const a=await guest();
+  const opts={env,encoding:'utf8',stdio:'pipe'};
+  const archive=execFileSync('bash',['ops/backup.sh'],opts).trim();
+  const destination=join(dir,'restored.db');
+  execFileSync('bash',['ops/restore.sh',archive,destination],opts);
+  assert.throws(()=>execFileSync('bash',['ops/restore.sh',archive,destination],opts));
+  const count=execFileSync(process.execPath,['--experimental-sqlite','--no-warnings','-e',
+    "const db=new (require('node:sqlite').DatabaseSync)(process.argv[1]); console.log(db.prepare('SELECT count(*) AS n FROM users WHERE id=?').get(process.argv[2]).n)",destination,a.userId],opts);
+  assert.equal(Number(count),1);
+  const sessions = execFileSync(process.execPath,['--experimental-sqlite','--no-warnings','-e',
+    "const db=new (require('node:sqlite').DatabaseSync)(process.argv[1]); console.log(db.prepare('SELECT count(*) AS n FROM sessions').get().n)",destination],opts);
+  assert.equal(Number(sessions),0);
+});
+
+test('mini program: page dependencies, guest and production server selection',async () => {
+  const read = file => readFileSync('miniprogram/'+file,'utf8');
+  for (const file of readdirSync('miniprogram',{recursive:true})) {
+    if (file.endsWith('.js')) new vm.Script(read(file), {filename:file});
+    if (file.endsWith('.json')) JSON.parse(read(file));
+  }
+  for(const page of JSON.parse(read('app.json')).pages) for(const ext of ['.js','.wxml']) assert.ok(read(page+ext));
+  for (const envVersion of ['trial','release']) {
+    const module={exports:{}};
+    let sent=0;
+    const wx={getAccountInfoSync:()=>({miniProgram:{envVersion}}),getStorageSync:()=> 'old',
+      removeStorageSync:()=>{}, request:opts=>{sent++;opts.success({statusCode:401})}};
+    new vm.Script(read('utils/api.js')).runInNewContext({wx,module,getApp:()=>({clearSession(){}})});
+    assert.equal(module.exports.server(),'https://api.lushu.space');
+    await assert.rejects(module.exports.request('/account'),e=>e.expired);
+    assert.equal(sent,1);
+  }
+});

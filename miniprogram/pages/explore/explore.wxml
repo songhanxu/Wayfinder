@@ -1,0 +1,30 @@
+<view class="page">
+  <view class="sec-head" style="margin-top:24rpx"><text>人生模拟器</text></view>
+  <view class="group">
+    <view class="row" hover-class="row-hover" data-kind="career" bindtap="sim">
+      <view class="icon">职</view>
+      <view class="grow"><view>稳定岗位还是新业务</view><view class="foot">比较不同职业路径 5 年的收入、净资产、工作强度与风险</view></view>
+      <view class="chevron" />
+    </view>
+    <view class="row" hover-class="row-hover" data-kind="study" bindtap="sim">
+      <view class="icon">学</view>
+      <view class="grow"><view>读研还是工作</view><view class="foot">把学费和少工作的几年算进去，比较长期回报</view></view>
+      <view class="chevron" />
+    </view>
+    <view class="row" hover-class="row-hover" data-kind="housing" bindtap="sim">
+      <view class="icon">房</view>
+      <view class="grow"><view>买房还是租房</view><view class="foot">结合房价、利率、租金和投资收益，看看 10 年后的差别</view></view>
+      <view class="chevron" />
+    </view>
+  </view>
+  <view class="sec-foot">结果是不同假设下的可能范围，不是预言。</view>
+
+  <view class="sec-head"><text>成长教练</text></view>
+  <view class="group">
+    <view class="row" hover-class="row-hover" bindtap="coach">
+      <view class="icon" style="background:var(--link)">练</view>
+      <view class="grow"><view>情境对话训练</view><view class="foot">我来扮演领导、同事或合作方，你来回应。每次练习都会打分。</view></view>
+      <view class="chevron" />
+    </view>
+  </view>
+</view>

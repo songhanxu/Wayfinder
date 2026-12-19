@@ -1,0 +1,74 @@
+<view class="page" wx:if="{{d}}">
+  <block wx:if="{{done.length}}">
+    <view class="sec-head"><text>目标进展 · 写到“成长”</text></view>
+    <view class="group">
+      <view class="row" wx:for="{{done}}" wx:key="taskId">
+        <view class="grow"><view>完成了「{{item.title}}」</view><view class="foot" wx:if="{{item.note}}">“{{item.note}}”</view></view>
+        <switch color="#07c160" checked="{{item.keep}}" data-list="done" data-i="{{index}}" bindchange="flip" />
+      </view>
+    </view>
+    <view class="sec-foot">这些是我从对话里理解到的，按会写到哪里分了组。可以修改，只有你确认后才会保存。</view>
+  </block>
+
+  <block wx:if="{{habits.length}}">
+    <view class="sec-head"><text>习惯 · 写到“成长”</text></view>
+    <view class="group">
+      <view class="row" wx:for="{{habits}}" wx:key="habitId">
+        <view class="grow"><view>「{{item.title}}」{{item.done ? '做到了' : '没做到'}}{{item.value ? '（' + item.value + '）' : ''}}</view><view class="foot" wx:if="{{item.note}}">“{{item.note}}”</view></view>
+        <switch color="#07c160" checked="{{item.keep}}" data-list="habits" data-i="{{index}}" bindchange="flip" />
+      </view>
+    </view>
+  </block>
+
+  <block wx:if="{{skipped.length}}">
+    <view class="sec-head"><text>没做的和原因</text></view>
+    <view class="group">
+      <view class="row top" wx:for="{{skipped}}" wx:key="taskId">
+        <view class="grow stack">
+          <view>没做「{{item.title}}」</view>
+          <view class="foot" wx:if="{{item.note}}">“{{item.note}}”</view>
+          <view><view class="tag amber" data-i="{{index}}" bindtap="pickReason">原因：{{item.reasonText}} ⌄</view></view>
+        </view>
+        <switch color="#07c160" checked="{{item.keep}}" data-list="skipped" data-i="{{index}}" bindchange="flip" />
+      </view>
+    </view>
+    <view class="sec-foot">原因由 AI 判断，可以改。</view>
+  </block>
+
+  <view class="sec-head"><text>今天的我 · 写到“记录”</text></view>
+  <view class="group">
+    <view class="row"><textarea class="area" auto-height placeholder="概况" placeholder-class="placeholder" value="{{d.summary}}" bindinput="onSummary" /></view>
+  </view>
+  <view class="group">
+    <picker range="{{moods}}" value="{{d.mood - 1}}" bindchange="onMood">
+      <view class="row" hover-class="row-hover"><view class="grow">心情</view><view class="value">{{moods[d.mood - 1]}}</view><view class="chevron" /></view>
+    </picker>
+    <view class="row">
+      <view class="grow">压力 {{d.stress}}/5</view>
+      <view class="stepper">
+        <view class="stepper-btn" hover-class="row-hover" data-d="-1" bindtap="step">−</view>
+        <view class="stepper-btn" hover-class="row-hover" data-d="1" bindtap="step">＋</view>
+      </view>
+    </view>
+    <view class="row" wx:if="{{d.stressSources}}"><view class="grow">压力来源</view><view class="value">{{d.stressSources}}</view></view>
+    <view class="row" wx:if="{{sleep}}"><view class="grow">作息</view><view class="value">{{sleep}}</view></view>
+  </view>
+
+  <block wx:if="{{d.events.length}}">
+    <view class="sec-head"><text>今天的事件</text></view>
+    <view class="group"><view class="row" wx:for="{{d.events}}" wx:key="*this">{{item}}</view></view>
+  </block>
+
+  <block wx:if="{{mems.length}}">
+    <view class="sec-head"><text>要记住的事 · 写到“我的”</text></view>
+    <view class="group">
+      <view class="row" wx:for="{{mems}}" wx:key="text">
+        <view class="grow">{{item.text}}</view>
+        <switch color="#07c160" checked="{{item.keep}}" data-list="mems" data-i="{{index}}" bindchange="flip" />
+      </view>
+    </view>
+    <view class="sec-foot">记住的内容可以随时在“我的”里查看、关闭或删除。</view>
+  </block>
+
+  <button class="btn block" style="margin-top:48rpx" hover-class="btn-hover" loading="{{saving}}" bindtap="save">保存</button>
+</view>

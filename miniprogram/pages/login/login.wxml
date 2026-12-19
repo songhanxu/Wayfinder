@@ -1,0 +1,22 @@
+<view class="page">
+  <view style="margin:32rpx 8rpx 8rpx">
+    <view class="title3">手机号登录</view>
+    <view class="sub" style="margin-top:8rpx">没注册过的手机号会自动注册。登录后数据跟着账号走，换手机也不会丢。</view>
+  </view>
+
+  <view class="group" style="margin-top:40rpx">
+    <view class="row">
+      <text class="sub">+86</text>
+      <input class="field-left" type="number" maxlength="11" focus placeholder="手机号" placeholder-class="placeholder" value="{{phone}}" bindinput="onPhone" />
+    </view>
+    <view class="row">
+      <input class="field-left" type="number" maxlength="6" placeholder="6 位验证码" placeholder-class="placeholder" value="{{code}}" bindinput="onCode" />
+      <view class="num-btn {{phoneOK && cooldown <= 0 ? 'green' : 'faint'}}" bindtap="send">{{sending ? '发送中…' : cooldown > 0 ? cooldown + ' 秒后重发' : '获取验证码'}}</view>
+    </view>
+  </view>
+  <view class="sec-foot" wx:if="{{devCode}}">服务器还没接短信服务，开发模式下验证码是 {{devCode}}，已自动填好。</view>
+  <view class="sec-foot red" wx:elif="{{error}}">{{error}}</view>
+
+  <button class="btn block" style="margin-top:48rpx" hover-class="btn-hover" disabled="{{!phoneOK || !codeOK}}" loading="{{logging}}" bindtap="login">登录</button>
+  <view class="sec-foot">现在这台设备上的数据会跟着第一次登录的手机号一起保留。</view>
+</view>

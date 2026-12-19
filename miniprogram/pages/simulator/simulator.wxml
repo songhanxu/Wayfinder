@@ -1,0 +1,80 @@
+<view class="page">
+  <block wx:if="{{kind === 'housing' && housing}}">
+    <block wx:for="{{housingGroups}}" wx:for-item="g" wx:key="0">
+      <view class="sec-head"><text>{{g[0]}}</text></view>
+      <view class="group">
+        <view class="row" wx:for="{{g[1]}}" wx:key="0">
+          <view>{{item[1]}}</view>
+          <input class="field green" type="digit" value="{{housing[item[0]]}}" data-path="housing.{{item[0]}}" bindinput="onNum" />
+        </view>
+      </view>
+    </block>
+  </block>
+
+  <block wx:elif="{{career}}">
+    <view class="sec-head"><text>共同假设</text></view>
+    <view class="group">
+      <view class="row" wx:for="{{common}}" wx:key="0">
+        <view>{{item[1]}}</view>
+        <input class="field green" type="digit" value="{{career[item[0]]}}" data-path="career.{{item[0]}}" bindinput="onNum" />
+      </view>
+    </view>
+    <view class="sec-foot">已用你画像里的资产与开销作为起点，每个数字都可以改成你自己的判断。</view>
+
+    <block wx:for="{{career.options}}" wx:for-item="o" wx:for-index="i" wx:key="i">
+      <view class="sec-head">
+        <text><text style="color:{{colors[i % 4]}}">●</text> 选项 {{i + 1}}</text>
+        <text class="link" wx:if="{{career.options.length > 1}}" data-i="{{i}}" bindtap="removeOption">删除</text>
+      </view>
+      <view class="group">
+        <view class="row"><input class="field-left headline" value="{{o.name}}" placeholder="选项名称" data-i="{{i}}" bindinput="onName" /></view>
+        <view class="row" wx:for="{{optionFields}}" wx:key="0">
+          <view>{{item[1]}}</view>
+          <input class="field green" type="digit" value="{{o[item[0]]}}" data-path="career.options[{{i}}].{{item[0]}}" bindinput="onNum" />
+        </view>
+      </view>
+    </block>
+    <view class="group" style="margin-top:24rpx" wx:if="{{career.options.length < 4}}">
+      <view class="row text-btn" hover-class="row-hover" bindtap="addOption">＋ 再加一个选项</view>
+    </view>
+  </block>
+
+  <button class="btn block" style="margin-top:40rpx" hover-class="btn-hover" loading="{{busy}}" bindtap="run">{{result ? '用新的假设重新模拟' : '开始模拟'}}</button>
+
+  <block wx:if="{{result}}">
+    <view class="sec-head"><text>净资产的可能走势（万）</text></view>
+    <view class="group">
+      <view class="row top"><view class="grow">
+        <view class="caption" style="display:flex;gap:24rpx;flex-wrap:wrap;margin-bottom:8rpx"><text wx:for="{{result.series}}" wx:key="name"><text style="color:{{colors[index % 4]}}">●</text> {{item.name}}</text></view>
+        <canvas type="2d" id="fan" style="width:100%;height:400rpx" />
+      </view></view>
+    </view>
+    <view class="sec-foot">实线为中位数，阴影为 10%–90% 区间。</view>
+
+    <block wx:for="{{result.series}}" wx:for-item="s" wx:key="name">
+      <view class="sec-head"><text><text style="color:{{colors[index % 4]}}">●</text> {{s.name}}</text></view>
+      <view class="group"><view class="row" wx:for="{{s.metrics}}" wx:key="label"><view class="grow">{{item.label}}</view><view class="value">{{item.value}}</view></view></view>
+    </block>
+
+    <block wx:if="{{result.dimensions.length}}">
+      <view class="sec-head"><text>多维度对比</text></view>
+      <view class="group">
+        <view class="row top" wx:for="{{result.dimensions}}" wx:for-item="d" wx:key="label">
+          <view class="grow stack">
+            <view class="foot">{{d.label}}</view>
+            <view class="dimrow" wx:for="{{d.values}}" wx:for-item="v" wx:key="index">
+              <text style="color:{{colors[index % 4]}};font-size:20rpx">●</text>
+              <text class="grow sub" style="font-size:28rpx">{{v.text}}</text>
+              <view class="pips"><view class="pip {{b ? 'on' : ''}}" wx:for="{{v.bars}}" wx:for-item="b" wx:key="index" /></view>
+            </view>
+          </view>
+        </view>
+      </view>
+    </block>
+
+    <view class="sec-head"><text>怎么看这个结果</text></view>
+    <view class="group"><view class="row top"><view class="bullets grow"><view class="bullet" wx:for="{{result.commentary}}" wx:key="*this">{{item}}</view></view></view></view>
+    <view class="sec-head"><text>模型假设</text></view>
+    <view class="group"><view class="row top"><view class="bullets grow"><view class="bullet foot" wx:for="{{result.assumptions}}" wx:key="*this">{{item}}</view></view></view></view>
+  </block>
+</view>

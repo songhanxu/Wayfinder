@@ -1,0 +1,72 @@
+{
+  "pages": [
+    "pages/today/today",
+    "pages/goals/goals",
+    "pages/review/review",
+    "pages/me/me",
+    "pages/goal/goal",
+    "pages/goal-new/goal-new",
+    "pages/task-new/task-new",
+    "pages/habit/habit",
+    "pages/habit-new/habit-new",
+    "pages/report/report",
+    "pages/review-confirm/review-confirm",
+    "pages/records/records",
+    "pages/entry/entry",
+    "pages/explore/explore",
+    "pages/coach/coach",
+    "pages/practice/practice",
+    "pages/simulator/simulator",
+    "pages/profile-edit/profile-edit",
+    "pages/welcome/welcome",
+    "pages/connect/connect",
+    "pages/login/login",
+    "pages/privacy/privacy"
+  ],
+  "window": {
+    "navigationBarTitleText": "路书",
+    "navigationBarBackgroundColor": "@navBg",
+    "navigationBarTextStyle": "@navText",
+    "backgroundColor": "@bg",
+    "backgroundTextStyle": "@bgText",
+    "backgroundColorTop": "@bg",
+    "backgroundColorBottom": "@bg"
+  },
+  "tabBar": {
+    "color": "#8e8e93",
+    "selectedColor": "#07c160",
+    "backgroundColor": "@tabBg",
+    "borderStyle": "@tabBorder",
+    "list": [
+      {
+        "pagePath": "pages/today/today",
+        "text": "今日",
+        "iconPath": "images/tab-today.png",
+        "selectedIconPath": "images/tab-today-on.png"
+      },
+      {
+        "pagePath": "pages/goals/goals",
+        "text": "成长",
+        "iconPath": "images/tab-goals.png",
+        "selectedIconPath": "images/tab-goals-on.png"
+      },
+      {
+        "pagePath": "pages/review/review",
+        "text": "复盘",
+        "iconPath": "images/tab-review.png",
+        "selectedIconPath": "images/tab-review-on.png"
+      },
+      {
+        "pagePath": "pages/me/me",
+        "text": "我的",
+        "iconPath": "images/tab-me.png",
+        "selectedIconPath": "images/tab-me-on.png"
+      }
+    ]
+  },
+  "darkmode": true,
+  "themeLocation": "theme.json",
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "lazyCodeLoading": "requiredComponents"
+}

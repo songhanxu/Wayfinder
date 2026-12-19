@@ -1,0 +1,52 @@
+<view class="chat-page" wx:if="{{s}}">
+  <scroll-view scroll-y class="chat-scroll" scroll-into-view="{{bottom}}" scroll-with-animation enhanced show-scrollbar="{{false}}">
+    <view style="padding:24rpx 24rpx 0">
+      <view class="card">
+        <view class="foot">情境</view>
+        <view style="margin:6rpx 0">{{s.brief}}</view>
+        <view class="foot">对方：{{s.role}}</view>
+      </view>
+      <view class="msg">
+        <view class="avatar" style="background:var(--link)"><image src="/images/avatar-me.png" /></view>
+        <view class="bubble">{{s.opening}}</view>
+      </view>
+      <view class="msg {{item.role === 'user' ? 'me' : ''}}" wx:for="{{messages}}" wx:key="index">
+        <view class="avatar" style="background:var(--link)" wx:if="{{item.role !== 'user'}}"><image src="/images/avatar-me.png" /></view>
+        <view class="bubble"><text user-select>{{item.content}}</text></view>
+        <view class="avatar me" wx:if="{{item.role === 'user'}}"><image src="/images/avatar-me.png" /></view>
+      </view>
+      <view class="msg ghost" wx:if="{{thinking}}"><view class="avatar" style="background:var(--link)"><image src="/images/avatar-me.png" /></view><view class="bubble">…</view></view>
+
+      <view class="card" wx:if="{{result}}">
+        <view style="display:flex;align-items:baseline;gap:12rpx">
+          <text class="num">{{result.overall}}</text><text class="sub">/ 10</text>
+          <view class="grow" />
+          <view class="tag {{result.deltaClass}}" wx:if="{{result.delta}}">{{result.delta}}</view>
+        </view>
+        <view class="dim" wx:for="{{result.dims}}" wx:key="name">
+          <text class="foot" style="width:64rpx">{{item.name}}</text>
+          <view class="bar grow"><view class="bar-fill" style="width:{{item.pct}}%" /><view class="bar-mark" wx:if="{{item.before !== null}}" style="left:{{item.before}}%" /></view>
+          <text class="foot" style="width:40rpx;text-align:right">{{item.v}}</text>
+        </view>
+        <view class="caption" wx:if="{{result.hasPrev}}">竖线是上次的得分</view>
+        <view class="divider" />
+        <view class="foot" style="margin-bottom:8rpx">做得好的地方</view>
+        <view class="bullets"><view class="bullet" wx:for="{{result.strengths}}" wx:key="*this">{{item}}</view></view>
+        <view class="foot" style="margin:20rpx 0 8rpx">下次可以改进</view>
+        <view class="bullets"><view class="bullet" wx:for="{{result.improvements}}" wx:key="*this">{{item}}</view></view>
+        <block wx:if="{{result.betterVersion}}">
+          <view class="foot" style="margin:20rpx 0 8rpx">参考说法</view>
+          <view>{{result.betterVersion}}</view>
+        </block>
+        <button class="btn ghost" style="margin-top:24rpx" hover-class="btn-hover" bindtap="restart">再练一次</button>
+      </view>
+      <button class="btn block" style="margin-bottom:24rpx" hover-class="btn-hover" wx:elif="{{messages.length}}" loading="{{scoring}}" bindtap="evaluate">结束练习并评分</button>
+      <view id="end" style="height:8rpx" />
+    </view>
+  </scroll-view>
+
+  <view class="composer" wx:if="{{!result}}">
+    <textarea auto-height fixed maxlength="1000" cursor-spacing="24" confirm-type="send" show-confirm-bar="{{false}}" placeholder="你会怎么回应？" placeholder-class="placeholder" value="{{input}}" bindinput="onInput" bindconfirm="send" />
+    <button class="btn" hover-class="btn-hover" disabled="{{!input || thinking}}" bindtap="send">发送</button>
+  </view>
+</view>

@@ -1,0 +1,2 @@
+.clamp3 { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.suggest { background: var(--bg); border-radius: 16rpx; padding: 20rpx; margin-top: 8rpx; display: flex; flex-direction: column; gap: 6rpx; align-items: flex-start; }

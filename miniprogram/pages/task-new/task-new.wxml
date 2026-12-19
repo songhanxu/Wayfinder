@@ -1,0 +1,16 @@
+<view class="page">
+  <view class="group" style="margin-top:32rpx">
+    <view class="row"><input class="field-left" focus placeholder="动词开头，例如“完成 3 组间歇跑”" placeholder-class="placeholder" value="{{title}}" bindinput="onInput" /></view>
+    <picker mode="date" value="{{due}}" bindchange="onDate">
+      <view class="row" hover-class="row-hover"><view class="grow">日期</view><view class="value">{{due}}</view><view class="chevron" /></view>
+    </picker>
+    <view class="row">
+      <view class="grow">预计 {{hours}} 小时</view>
+      <view class="stepper">
+        <view class="stepper-btn" hover-class="row-hover" data-d="-0.5" bindtap="step">−</view>
+        <view class="stepper-btn" hover-class="row-hover" data-d="0.5" bindtap="step">＋</view>
+      </view>
+    </view>
+  </view>
+  <button class="btn block" style="margin-top:48rpx" hover-class="btn-hover" disabled="{{!title || saving}}" bindtap="save">添加</button>
+</view>

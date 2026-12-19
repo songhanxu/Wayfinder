@@ -1,0 +1,25 @@
+<view wx:if="{{reading}}" class="page">
+  <view wx:if="{{!finished}}" class="sub">正在加载…</view>
+  <view wx:elif="{{!paragraphs.length}}" class="sub">暂时无法读取，请返回重试。</view>
+  <view wx:for="{{paragraphs}}" wx:key="index" style="margin:24rpx 8rpx;line-height:1.75;font-size:{{item.tag === 'h1' ? 42 : item.tag === 'h2' ? 34 : 29}}rpx;font-weight:{{item.tag === 'h1' || item.tag === 'h2' ? 600 : 400}}">{{item.text}}</view>
+</view>
+<view wx:else class="page">
+  <view style="margin:32rpx 8rpx 8rpx">
+    <view class="title3">欢迎使用路书</view>
+    <view class="sub" style="margin-top:8rpx">在开始之前，请阅读并同意下面的内容。我们只收集让你用起来需要的信息，可以随时在“我的”里查看、修改或删除。</view>
+  </view>
+
+  <view class="group" style="margin-top:40rpx">
+    <view class="row" hover-class="row-hover" data-doc="privacy" bindtap="open"><view class="grow">隐私政策</view><view class="chevron" /></view>
+    <view class="row" hover-class="row-hover" data-doc="terms" bindtap="open"><view class="grow">用户协议</view><view class="chevron" /></view>
+  </view>
+
+  <view class="group" style="margin-top:24rpx">
+    <view class="row" bindtap="toggle">
+      <view class="check {{agreed ? 'done' : ''}}" style="border-radius:8rpx">{{agreed ? '✓' : ''}}</view>
+      <view class="grow">我已阅读并同意《隐私政策》和《用户协议》</view>
+    </view>
+  </view>
+
+  <button class="btn block" style="margin-top:48rpx" hover-class="btn-hover" disabled="{{!agreed}}" loading="{{busy}}" bindtap="agree">同意并继续</button>
+</view>

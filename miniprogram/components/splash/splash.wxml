@@ -1,0 +1,11 @@
+<view class="splash {{leaving ? 'leaving' : ''}}" wx:if="{{visible}}" catchtouchmove="noop">
+  <view class="mark">
+    <view class="reveal"><image class="route" src="/images/route.png" /></view>
+    <view class="ripple" />
+    <view class="end {{waiting ? 'breathe' : ''}}" />
+  </view>
+  <view class="word">
+    <view class="name">路书</view>
+    <view class="slogan">把目标走到终点</view>
+  </view>
+</view>

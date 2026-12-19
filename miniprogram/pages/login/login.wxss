@@ -1,0 +1,1 @@
+.num-btn { flex-shrink: 0; font-size: 30rpx; font-variant-numeric: tabular-nums; }

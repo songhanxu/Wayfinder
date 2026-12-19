@@ -1,0 +1,4 @@
+.dimrow { display: flex; align-items: center; gap: 12rpx; }
+.pips { display: flex; gap: 4rpx; flex-shrink: 0; }
+.pip { width: 20rpx; height: 8rpx; border-radius: 4rpx; background: var(--fill); }
+.pip.on { background: var(--green); }

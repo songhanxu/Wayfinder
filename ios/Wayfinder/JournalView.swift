@@ -1,0 +1,568 @@
+import Charts
+import SwiftUI
+
+private let fallbackOpening = "今天过得怎么样？可以随便说说，发生了什么、心情如何都行。"
+
+// MARK: - 每日复盘（微信式对话）
+
+struct ReviewView: View {
+    @EnvironmentObject var store: Store
+    @StateObject private var speech = SpeechRecognizer()
+    @State private var messages = [ChatMessage(role: "assistant", content: fallbackOpening)]
+    @State private var opening: ReviewOpening?
+    @State private var wrapUp: ReviewWrapUp?
+    @State private var input = ""
+    @State private var thinking = false
+    @State private var voiceOut = false
+    @State private var draft: JournalDraft?
+    @State private var error: String?
+
+    private var userTurns: Int { messages.filter { $0.role == "user" }.count }
+
+    var body: some View {
+        NavigationStack {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 14) {
+                        if let o = opening, !o.tasks.isEmpty || !o.habits.isEmpty { checklist(o) }
+                        if let w = wrapUp {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Label("今天的小结", systemImage: "sparkles").font(.caption).foregroundStyle(.secondary)
+                                Text(w.text)
+                                if let l = w.lighten {
+                                    HStack {
+                                        AsyncButton {
+                                            let r = try await store.act("/review/lighten", body: ["taskIds": l.moveTaskIds], as: [String: Int].self)
+                                            wrapUp?.lighten = nil
+                                            wrapUp?.text = (w.text.components(separatedBy: "要不要").first ?? w.text) + "已把其余 \(r["moved"] ?? 0) 项挪到周末。"
+                                        } label: { Text("好，挪到周末") }
+                                            .buttonStyle(.borderedProminent).controlSize(.small)
+                                        Button("保持不变") { wrapUp?.lighten = nil }.buttonStyle(.bordered).controlSize(.small)
+                                    }
+                                }
+                            }
+                            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                            .background(Color.chatCard, in: RoundedRectangle(cornerRadius: 10))
+                        }
+                        ForEach(Array(messages.enumerated()), id: \.offset) { i, m in Bubble(message: m).id(i) }
+                        if thinking { Bubble(message: ChatMessage(role: "assistant", content: "…")).opacity(0.55) }
+                        if userTurns >= 1 {
+                            AsyncButton {
+                                draft = try await store.call("/journal/extract", body: Payload(messages: messages, date: store.today), as: JournalDraft.self)
+                            } label: { Label("整理成日记", systemImage: "sparkles") }
+                                .buttonStyle(.borderedProminent)
+                                .tint(userTurns >= 3 ? .wechat : .gray)
+                                .controlSize(.small)
+                        }
+                        if let error = error ?? speech.error { Text(error).font(.footnote).foregroundStyle(Color.alertRed) }
+                        Color.clear.frame(height: 1).id("end")
+                    }
+                    .padding()
+                }
+                .scrollDismissesKeyboard(.interactively)
+                .dismissKeyboardOnTap()
+                .onChange(of: messages.count) { _, _ in withAnimation { proxy.scrollTo("end") } }
+            }
+            .background(Color.chatBg)
+            .safeAreaInset(edge: .bottom) { composer }
+            .navigationTitle("今日复盘")
+            .safeAreaInset(edge: .top) {
+                Text("AI 生成与规则建议仅供参考").font(.caption2).foregroundStyle(.secondary).padding(.vertical, 3)
+            }
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                Button { voiceOut.toggle() } label: { Image(systemName: voiceOut ? "speaker.wave.2.fill" : "speaker.slash") }
+                    .accessibilityLabel(voiceOut ? "关闭语音朗读" : "开启语音朗读")
+            }
+            .sheet(item: Binding(get: { draft.map { DraftBox(draft: $0) } }, set: { if $0 == nil { draft = nil } })) { box in
+                DraftSheet(draft: box.draft) { w in
+                    draft = nil
+                    wrapUp = w
+                    messages = [ChatMessage(role: "assistant", content: fallbackOpening)]
+                    Task { await loadOpening() }
+                }
+            }
+            .task { await loadOpening() }
+            .onChange(of: store.today) { _, _ in Task { await loadOpening() } }
+        }
+    }
+
+    /// 成长 → 复盘：根据今天的任务、习惯和落后情况生成开场和今日清单
+    private func loadOpening() async {
+        guard let o = try? await store.api.request("/review/opening?date=\(store.today)", as: ReviewOpening.self) else { return }
+        opening = o
+        if messages.count == 1, messages[0].role == "assistant" { messages = [ChatMessage(role: "assistant", content: o.greeting)] }
+    }
+
+    private func checklist(_ o: ReviewOpening) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("今日清单 · 可以直接点，也可以在聊天里说").font(.caption).foregroundStyle(.secondary)
+            ForEach(o.tasks) { t in
+                HStack(spacing: 10) {
+                    AsyncButton {
+                        try await store.act("/goals/\(t.goalId)/tasks/\(t.id)", method: "PATCH", body: ["status": t.status == .done ? "todo" : "done"])
+                        await loadOpening()
+                    } label: { CheckCircle(status: t.status) }
+                        .buttonStyle(.plain)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(t.title).strikethrough(t.status == .done)
+                        Text("\(t.due < store.today ? "逾期" : "今天") · \(t.goalTitle)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+            }
+            ForEach(o.habits) { h in
+                let next: JSONValue = h.done == nil ? .b(true) : h.done! ? .b(false) : .null
+                HStack(spacing: 10) {
+                    AsyncButton {
+                        try await store.act("/habits/\(h.id)/log", body: ["date": .s(store.today), "done": next] as [String: JSONValue])
+                        await loadOpening()
+                    } label: {
+                        Image(systemName: h.done == nil ? "circle" : h.done! ? "checkmark.circle.fill" : "xmark.circle.fill")
+                            .font(.title2)
+                            .foregroundStyle(h.done == nil ? Color(.systemGray3) : h.done! ? Color.wechat : Color.alertRed)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(h.title)：\(h.done == nil ? "未记录" : h.done! ? "做到了" : "没做到")，点击切换")
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(h.title)
+                        Text("习惯").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(12).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.chatCard, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var composer: some View {
+        ChatComposer(placeholder: "说说今天…", input: $input, busy: thinking, speech: speech) { send($0) }
+    }
+
+    private func send(_ text: String) {
+        let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !content.isEmpty, !thinking else { return }
+        messages.append(ChatMessage(role: "user", content: content))
+        // 语音发送时保留输入框里没发出去的文字
+        if text == input { input = "" }
+        thinking = true
+        error = nil
+        Task {
+            do {
+                let r = try await store.call("/journal/reply", body: Payload(messages: messages, date: store.today), as: [String: String].self)
+                let reply = r["reply"] ?? ""
+                messages.append(ChatMessage(role: "assistant", content: reply))
+                if r["created"] != nil {
+                    await store.refresh()
+                    await loadOpening()
+                }
+                if voiceOut { Speaker.shared.say(reply) }
+            } catch {
+                self.error = error.localizedDescription
+            }
+            thinking = false
+        }
+    }
+
+    private struct Payload: Encodable {
+        var messages: [ChatMessage]
+        var date: String
+    }
+}
+
+private struct DraftBox: Identifiable {
+    var draft: JournalDraft
+    var id: String { draft.date + draft.summary }
+}
+
+struct Bubble: View {
+    var message: ChatMessage
+    var body: some View {
+        let mine = message.role == "user"
+        HStack(alignment: .top, spacing: 8) {
+            if mine { Spacer(minLength: 48) } else { avatar(mine) }
+            Text(message.content)
+                .padding(.horizontal, 12).padding(.vertical, 9)
+                .background(mine ? Color.bubbleGreen : Color.chatCard, in: RoundedRectangle(cornerRadius: 6))
+                .foregroundStyle(mine ? Color.black : Color.primary)
+                .textSelection(.enabled)
+            if mine { avatar(mine) } else { Spacer(minLength: 48) }
+        }
+    }
+
+    private func avatar(_ mine: Bool) -> some View {
+        Image(systemName: mine ? "person.fill" : "location.north.fill")
+            .font(.subheadline)
+            .foregroundStyle(.white)
+            .frame(width: 36, height: 36)
+            .background(mine ? Color(.systemGray3) : Color.wechat, in: RoundedRectangle(cornerRadius: 6))
+    }
+}
+
+struct DraftSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: JournalDraft
+    var onSaved: (ReviewWrapUp?) -> Void
+    @State private var keepUpdates: Set<String> = []
+    @State private var keepHabits: Set<String> = []
+    @State private var wrap: ReviewWrapUp?
+    @State private var keepMem: Set<String> = []
+    @State private var savedMessage: String?
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                let done = draft.taskUpdates.filter { $0.status == .done }
+                let skipped = draft.taskUpdates.filter { $0.status != .done }
+                if !done.isEmpty {
+                    Section {
+                        ForEach(done, id: \.taskId) { u in
+                            Toggle(isOn: Binding(get: { keepUpdates.contains(u.taskId) }, set: { if $0 { keepUpdates.insert(u.taskId) } else { keepUpdates.remove(u.taskId) } })) {
+                                VStack(alignment: .leading) {
+                                    Text("完成了「\(taskTitle(u))」")
+                                    if !u.note.isEmpty { Text("“\(u.note)”").font(.footnote).foregroundStyle(.secondary) }
+                                }
+                            }
+                        }
+                    } header: { Text("目标进展 · 写到“成长”") } footer: { Text("这些是我从对话里理解到的，按会写到哪里分了组。可以修改，只有你确认后才会保存。") }
+                }
+                if let hs = draft.habitUpdates, !hs.isEmpty {
+                    Section("习惯 · 写到“成长”") {
+                        ForEach(hs, id: \.habitId) { u in
+                            Toggle(isOn: Binding(get: { keepHabits.contains(u.habitId) }, set: { if $0 { keepHabits.insert(u.habitId) } else { keepHabits.remove(u.habitId) } })) {
+                                VStack(alignment: .leading) {
+                                    Text("「\(habitTitle(u.habitId))」\(u.done ? "做到了" : "没做到")\(u.value.map { "（\($0)）" } ?? "")")
+                                    if !u.note.isEmpty { Text("“\(u.note)”").font(.footnote).foregroundStyle(.secondary) }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !skipped.isEmpty {
+                    Section {
+                        ForEach(skipped, id: \.taskId) { u in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Toggle(isOn: Binding(get: { keepUpdates.contains(u.taskId) }, set: { if $0 { keepUpdates.insert(u.taskId) } else { keepUpdates.remove(u.taskId) } })) {
+                                    VStack(alignment: .leading) {
+                                        Text("没做「\(taskTitle(u))」")
+                                        if !u.note.isEmpty { Text("“\(u.note)”").font(.footnote).foregroundStyle(.secondary) }
+                                    }
+                                }
+                                Picker("原因", selection: Binding(get: { u.reason ?? "other" }, set: { r in
+                                    if let i = draft.taskUpdates.firstIndex(where: { $0.taskId == u.taskId }) { draft.taskUpdates[i].reason = r }
+                                })) {
+                                    ForEach(Reasons.all, id: \.self) { Text(Reasons.text[$0] ?? $0).tag($0) }
+                                }
+                            }
+                        }
+                    } header: { Text("没做的和原因") } footer: { Text("原因由 AI 判断，可以改。") }
+                }
+                Section { TextField("概况", text: $draft.summary, axis: .vertical) } header: { Text("今天的我 · 写到“记录”") }
+                Section {
+                    Picker("心情", selection: $draft.mood) { ForEach(1 ... 5, id: \.self) { Text(Labels.mood[$0]).tag($0) } }
+                    Stepper("压力 \(draft.stress)/5", value: $draft.stress, in: 1 ... 5)
+                    if !draft.stressSources.isEmpty { LabeledContent("压力来源", value: draft.stressSources.joined(separator: "、")) }
+                    if let sl = draft.sleep {
+                        LabeledContent("作息", value: [sl.bedtime.map { "\($0) 入睡" }, sl.wake.map { "\($0) 起床" }, sl.late ? "晚睡" : nil].compactMap { $0 }.joined(separator: " · "))
+                    }
+                }
+                if !draft.events.isEmpty {
+                    Section("今天的事件") { ForEach(draft.events, id: \.self) { Text($0) } }
+                }
+                if !draft.memoryCandidates.isEmpty {
+                    Section {
+                        ForEach(draft.memoryCandidates, id: \.self) { m in
+                            Toggle(m, isOn: Binding(get: { keepMem.contains(m) }, set: { if $0 { keepMem.insert(m) } else { keepMem.remove(m) } }))
+                        }
+                    } header: { Text("要记住的事 · 写到“我的”") } footer: { Text("记住的内容可以随时在“我的”里查看、关闭或删除。") }
+                }
+            }
+            .navigationTitle("确认今天的复盘")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    AsyncButton {
+                        var d = draft
+                        d.moodLabel = Labels.mood[d.mood]
+                        d.taskUpdates = d.taskUpdates.filter { keepUpdates.contains($0.taskId) }
+                        d.habitUpdates = (d.habitUpdates ?? []).filter { keepHabits.contains($0.habitId) }
+                        let r = try await store.act("/journal", body: SaveBody(draft: d, keepMemories: Array(keepMem)), as: SaveResult.self)
+                        wrap = r.wrapUp
+                        savedMessage = r.insights.isEmpty ? "已保存" : "已保存，路书有 \(r.insights.count) 条新发现"
+                    } label: { Text("保存").bold() }
+                }
+            }
+            .alert(savedMessage ?? "", isPresented: Binding(get: { savedMessage != nil }, set: { _ in })) {
+                Button("好") {
+                    savedMessage = nil
+                    dismiss()
+                    onSaved(wrap)
+                }
+            }
+            .onAppear {
+                keepUpdates = Set(draft.taskUpdates.map(\.taskId))
+                keepHabits = Set((draft.habitUpdates ?? []).map(\.habitId))
+            }
+        }
+    }
+
+    private func habitTitle(_ id: String) -> String {
+        store.state?.habits.first { $0.id == id }?.title ?? "习惯"
+    }
+
+    private func taskTitle(_ u: TaskUpdate) -> String {
+        store.state?.goals.first { $0.id == u.goalId }?.tasks.first { $0.id == u.taskId }?.title ?? "任务"
+    }
+
+    private struct SaveBody: Encodable {
+        var draft: JournalDraft
+        var keepMemories: [String]
+        func encode(to encoder: Encoder) throws {
+            try draft.encode(to: encoder)
+            var c = encoder.container(keyedBy: K.self)
+            try c.encode(keepMemories, forKey: .keepMemories)
+        }
+        enum K: String, CodingKey { case keepMemories }
+    }
+
+    private struct SaveResult: Decodable {
+        struct Item: Decodable { var id: String }
+        var insights: [Item]
+        var wrapUp: ReviewWrapUp?
+    }
+}
+
+// MARK: - 记录：时间线与规律
+
+/// “我的 → 记录”：复盘时间线，以及生活因素和目标进展的规律。由“我的”页的 NavigationStack 推入
+struct JournalView: View {
+    @EnvironmentObject var store: Store
+    @EnvironmentObject var router: Router
+    @State private var view = 0
+    @State private var goalId = ""
+
+    var body: some View {
+        List {
+            Section {
+                Picker("", selection: $view) {
+                    Text("时间线").tag(0)
+                    Text("规律").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+            }
+            if view == 0 {
+                if let goals = store.state?.goals, !goals.isEmpty {
+                    Section {
+                        Picker("筛选", selection: $goalId) {
+                            Text("全部复盘").tag("")
+                            ForEach(goals) { g in Text(g.title).tag(g.id) }
+                        }
+                    }
+                }
+                timeline
+            } else {
+                PatternSections()
+                TrendsSections()
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("记录")
+    }
+
+    private func related(_ j: JournalEntry, _ g: Goal) -> Bool {
+        j.taskUpdates.contains { $0.goalId == g.id } || g.tasks.contains { $0.evidence == j.id }
+    }
+
+    private func dayProgress(_ date: String) -> String? {
+        guard let s = store.state else { return nil }
+        let ts = s.goals.filter { goalId.isEmpty || $0.id == goalId }.flatMap { $0.activeTasks.filter { $0.due == date } }
+        let hs = s.habits.compactMap { $0.logs.first { $0.date == date } }
+        var parts: [String] = []
+        if !ts.isEmpty { parts.append("任务 \(ts.filter { $0.status == .done }.count)/\(ts.count)") }
+        if !hs.isEmpty { parts.append("习惯 \(hs.filter(\.done).count)/\(hs.count)") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    @ViewBuilder
+    private var timeline: some View {
+        let all = store.state?.journals ?? []
+        let goal = store.state?.goals.first { $0.id == goalId }
+        let js = goal.map { g in all.filter { related($0, g) } } ?? all
+        Section {
+            if js.isEmpty {
+                VStack(spacing: 8) {
+                    Text(goal == nil ? "还没有记录" : "还没有和这个目标有关的复盘").font(.headline)
+                    Text("从今天开始，花几分钟说说今天发生了什么。").font(.subheadline).foregroundStyle(.secondary)
+                    Button("开始今日复盘") { router.tab = .review }.buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 16)
+            }
+            ForEach(js) { j in
+                NavigationLink { EntryView(entry: j) } label: {
+                    HStack(alignment: .top, spacing: 12) {
+                        VStack(spacing: 0) {
+                            Text("\(Calendar.current.component(.day, from: DateUtil.parse(j.date)))").font(.title2.bold())
+                            Text(DateUtil.weekday(j.date)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .frame(width: 40)
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Circle().fill(Labels.moodColor[j.mood]).frame(width: 8, height: 8)
+                                Text("\(Labels.mood[j.mood]) · 压力 \(j.stress)/5\(j.sleep?.bedtime.map { " · \($0) 入睡" } ?? "")").font(.caption).foregroundStyle(.secondary)
+                            }
+                            Text(j.summary).lineLimit(3)
+                            if let p = dayProgress(j.date) { Text(p).font(.caption).foregroundStyle(.secondary) }
+                            if !j.tags.isEmpty {
+                                HStack(spacing: 4) { ForEach(j.tags, id: \.self) { Tag(text: $0, color: $0 == "晚睡" ? .alertRed : $0 == "目标进展" ? .wechatInk : .secondary) } }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .swipeActions {
+                    AsyncButton(role: .destructive) {
+                        try await store.act("/journal/\(j.id)", method: "DELETE")
+                    } label: { Label("删除", systemImage: "trash") }
+                }
+            }
+        }
+    }
+}
+
+struct EntryView: View {
+    var entry: JournalEntry
+    var body: some View {
+        List {
+            Section { Text(entry.summary) }
+            Section {
+                LabeledContent("心情", value: Labels.mood[entry.mood])
+                LabeledContent("压力", value: "\(entry.stress)/5" + (entry.stressSources.isEmpty ? "" : " · " + entry.stressSources.joined(separator: "、")))
+                if let b = entry.sleep?.bedtime { LabeledContent("入睡", value: b) }
+            }
+            if !entry.events.isEmpty { Section("事件") { ForEach(entry.events, id: \.self) { Text($0) } } }
+            if !entry.taskUpdates.isEmpty {
+                Section("同步的目标进展") {
+                    ForEach(entry.taskUpdates, id: \.taskId) { u in
+                        Text(u.status == .done ? "完成了一项任务" : "没做（\(Reasons.text[u.reason ?? "other"] ?? "其他")）") + Text(u.note.isEmpty ? "" : "：\(u.note)").foregroundColor(.secondary)
+                    }
+                }
+            }
+            if let hs = entry.habitUpdates, !hs.isEmpty {
+                Section("同步的习惯打卡") {
+                    ForEach(hs, id: \.habitId) { u in Text("\(u.done ? "做到了" : "没做到")\(u.value.map { "（\($0)）" } ?? "")") }
+                }
+            }
+            Section("原始对话") {
+                VStack(spacing: 12) { ForEach(Array(entry.messages.enumerated()), id: \.offset) { Bubble(message: $1) } }
+                    .listRowBackground(Color.chatBg)
+            }
+        }
+        .navigationTitle("\(DateUtil.label(entry.date)) \(DateUtil.weekday(entry.date))")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// 记录 → 成长：每条规律带一个“去处理”，确认后写回成长
+struct PatternSections: View {
+    @EnvironmentObject var store: Store
+    @State private var items: [Pattern] = []
+    @State private var applied: [String: String] = [:]
+
+    var body: some View {
+        Group {
+            if !items.isEmpty {
+                Section {
+                    ForEach(items) { p in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Label("从记录中发现", systemImage: "sparkles").font(.caption).foregroundStyle(.secondary)
+                            Text(p.title).font(.headline)
+                            Text(p.body).font(.subheadline).foregroundStyle(.secondary)
+                            if !p.evidence.isEmpty {
+                                DisclosureGroup("依据（\(p.evidence.count) 条）") { Bullets(items: p.evidence).font(.footnote).foregroundStyle(.secondary).padding(.top, 4) }
+                                    .font(.footnote).tint(.wechatLink)
+                            }
+                            if let sg = p.suggestion {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(sg.label).font(.subheadline.bold())
+                                    Text(sg.detail).font(.footnote).foregroundStyle(.secondary)
+                                    if let m = applied[p.id] {
+                                        Label(m, systemImage: "checkmark.circle.fill").font(.footnote).foregroundStyle(Color.wechatInk)
+                                    } else {
+                                        AsyncButton {
+                                            let r = try await store.act("/patterns/\(p.id)/apply", as: [String: JSONAny].self)
+                                            applied[p.id] = r["message"]?.string ?? "已调整"
+                                        } label: { Text("去处理：应用这个调整") }
+                                            .buttonStyle(.borderedProminent).controlSize(.small)
+                                    }
+                                }
+                                .padding(10)
+                                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                } header: { Text("生活因素 × 目标进展") } footer: { Text("基于近四周的复盘。调整只有你确认后才会生效。") }
+            }
+        }
+        .task(id: store.state?.journals.count) {
+            items = (try? await store.api.request("/patterns", as: [Pattern].self)) ?? []
+        }
+    }
+}
+
+/// 只取接口返回里的字符串字段
+struct JSONAny: Decodable {
+    var string: String?
+    init(from decoder: Decoder) throws {
+        string = try? decoder.singleValueContainer().decode(String.self)
+    }
+}
+
+struct TrendsSections: View {
+    @EnvironmentObject var store: Store
+
+    private struct Point: Identifiable { var id: String { "\(name)\(day)" }; var day: Date; var value: Int; var name: String }
+
+    var body: some View {
+        let js = (store.state?.journals ?? []).filter { DateUtil.diff(store.today, $0.date) < 28 }
+        if js.count < 3 {
+            Section { Text("记录再多几天，我才能看出你的规律。").foregroundStyle(.secondary) }
+        } else {
+            let high = js.filter { $0.stress >= 4 }
+            let late = js.filter { $0.sleep?.late == true }.count
+            Section("近 4 周") {
+                LabeledContent("记录", value: "\(js.count) 天")
+                LabeledContent("平均心情", value: String(format: "%.1f / 5", Double(js.map(\.mood).reduce(0, +)) / Double(js.count)))
+                LabeledContent("高压日（压力 ≥ 4）", value: "\(high.count) 天")
+                LabeledContent("晚睡（晚于 23:30）", value: "\(late) 天")
+            }
+            Section("心情与压力") {
+                let pts = js.flatMap { [Point(day: DateUtil.parse($0.date), value: $0.mood, name: "心情"), Point(day: DateUtil.parse($0.date), value: $0.stress, name: "压力")] }
+                Chart(pts) { p in
+                    LineMark(x: .value("日期", p.day), y: .value("分值", p.value)).foregroundStyle(by: .value("指标", p.name)).interpolationMethod(.monotone)
+                    PointMark(x: .value("日期", p.day), y: .value("分值", p.value)).foregroundStyle(by: .value("指标", p.name)).symbolSize(30)
+                }
+                .chartForegroundStyleScale(["心情": Color.series[0], "压力": Color.series[1]])
+                .chartYScale(domain: 1 ... 5)
+                .chartXAxis { AxisMarks(values: .automatic(desiredCount: 4)) { _ in AxisValueLabel(format: .dateTime.month().day()) } }
+                .frame(height: 170)
+                .padding(.vertical, 6)
+            }
+            let sources = Dictionary(js.flatMap(\.stressSources).map { ($0, 1) }, uniquingKeysWith: +).sorted { $0.value > $1.value }
+            if !sources.isEmpty {
+                Section("压力来源") {
+                    ForEach(sources, id: \.key) { k, n in
+                        HStack {
+                            Text(k).frame(width: 40, alignment: .leading)
+                            ProgressBar(value: Double(n) / Double(js.count))
+                            Text("\(n) 天").font(.footnote).foregroundStyle(.secondary).frame(width: 40, alignment: .trailing)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

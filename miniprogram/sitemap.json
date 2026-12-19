@@ -1,0 +1,1 @@
+{ "desc": "路书小程序暂不开放搜索收录", "rules": [{ "action": "disallow", "page": "*" }] }

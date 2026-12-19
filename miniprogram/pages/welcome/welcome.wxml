@@ -1,0 +1,30 @@
+<view class="page">
+  <view class="group" style="margin-top:32rpx">
+    <view class="row top">
+      <view class="grow stack" style="gap:16rpx;padding:12rpx 0">
+        <view class="logo"><image src="/images/route.png" mode="aspectFit" /></view>
+        <view class="sub">路书</view>
+        <view class="title3">把目标走到终点</view>
+        <view class="sub">设定一个有截止日的目标，比如考一场试、跑一场比赛、完成一个作品、存一笔钱。路书会把它拆成每周做得到的计划，每天陪你说两句、对一次账；工作或生活打乱节奏时，帮你找出原因，重排一个还能完成的计划。</view>
+      </view>
+    </view>
+  </view>
+
+  <view class="sec-head"><text>先简单认识一下你</text></view>
+  <view class="group">
+    <view class="row"><input class="field-left" placeholder="怎么称呼你" placeholder-class="placeholder" value="{{name}}" data-k="name" bindinput="onInput" /></view>
+    <view class="row"><input class="field-left" placeholder="职业" placeholder-class="placeholder" value="{{occupation}}" data-k="occupation" bindinput="onInput" /></view>
+    <view class="row">
+      <view class="grow">每周可投入 {{hours}} 小时</view>
+      <view class="stepper">
+        <view class="stepper-btn" hover-class="row-hover" data-d="-1" bindtap="step">−</view>
+        <view class="stepper-btn" hover-class="row-hover" data-d="1" bindtap="step">＋</view>
+      </view>
+    </view>
+  </view>
+  <view class="sec-foot">每周投入按工作忙的时候算，不用乐观。示例数据和你自己的数据分开保存。</view>
+
+  <button class="btn block" style="margin-top:48rpx" hover-class="btn-hover" disabled="{{!name}}" loading="{{busy === 'start'}}" bindtap="start">开始</button>
+  <button class="btn block ghost" style="margin-top:20rpx;background:var(--card)" hover-class="btn-hover" loading="{{busy === 'demo'}}" bindtap="demo">先看看示例（一位边上班边备考雅思的产品经理）</button>
+  <view class="center link" style="margin-top:32rpx;font-size:30rpx" bindtap="login">已有账号？手机号登录</view>
+</view>

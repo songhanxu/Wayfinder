@@ -1,0 +1,80 @@
+<view class="page">
+  <view class="seg">
+    <view class="seg-item {{tab === 0 ? 'on' : ''}}" data-i="0" bindtap="setTab">时间线</view>
+    <view class="seg-item {{tab === 1 ? 'on' : ''}}" data-i="1" bindtap="setTab">规律</view>
+  </view>
+
+  <block wx:if="{{tab === 0}}">
+    <view class="group" wx:if="{{goalNames.length > 1}}" style="margin-bottom:24rpx">
+      <picker range="{{goalNames}}" value="{{goalIndex}}" bindchange="onGoal">
+        <view class="row" hover-class="row-hover"><view class="grow">筛选</view><view class="value one-line">{{goalNames[goalIndex]}}</view><view class="chevron" /></view>
+      </picker>
+    </view>
+    <view class="group">
+      <view class="empty" wx:if="{{!list.length}}">
+        <view class="headline">{{empty}}</view>
+        <view class="sub">从今天开始，花几分钟说说今天发生了什么。</view>
+        <button class="btn" hover-class="btn-hover" style="margin-top:12rpx" bindtap="toReview">开始今日复盘</button>
+      </view>
+      <view class="row top" hover-class="row-hover" wx:for="{{list}}" wx:key="id" data-id="{{item.id}}" bindtap="open" bindlongpress="menu">
+        <view class="center" style="width:80rpx;flex-shrink:0"><view class="title3" style="line-height:1.1">{{item.day}}</view><view class="caption">{{item.week}}</view></view>
+        <view class="grow stack">
+          <view class="caption"><text style="color:{{item.color}}">●</text> {{item.meta}}</view>
+          <view class="clamp3">{{item.summary}}</view>
+          <view class="caption" wx:if="{{item.progress}}">{{item.progress}}</view>
+          <view style="display:flex;gap:8rpx;flex-wrap:wrap" wx:if="{{item.tags.length}}"><view class="tag {{t.c}}" wx:for="{{item.tags}}" wx:for-item="t" wx:key="t">{{t.t}}</view></view>
+        </view>
+      </view>
+    </view>
+    <view class="sec-foot" wx:if="{{list.length}}">长按可以删除。</view>
+  </block>
+
+  <block wx:else>
+    <block wx:if="{{patterns.length}}">
+      <view class="sec-head" style="margin-top:8rpx"><text>生活因素 × 目标进展</text></view>
+      <view class="group">
+        <view class="row top" wx:for="{{patterns}}" wx:key="id">
+          <view class="grow stack">
+            <view class="caption">✦ 从记录中发现</view>
+            <view class="headline">{{item.title}}</view>
+            <view class="sub">{{item.body}}</view>
+            <view class="disclose" wx:if="{{item.evidence.length}}" data-i="{{index}}" bindtap="toggle"><text>依据（{{item.evidence.length}} 条）</text><view class="chevron {{item.open ? 'open' : ''}}" /></view>
+            <view class="bullets" wx:if="{{item.open}}"><view class="bullet foot" wx:for="{{item.evidence}}" wx:for-item="e" wx:key="*this">{{e}}</view></view>
+            <view class="suggest" wx:if="{{item.suggestion}}">
+              <view style="font-weight:600;font-size:30rpx">{{item.suggestion.label}}</view>
+              <view class="foot">{{item.suggestion.detail}}</view>
+              <view class="foot green" wx:if="{{item.applied}}">✓ {{item.applied}}</view>
+              <button class="btn" style="margin-top:12rpx;height:56rpx;line-height:56rpx" hover-class="btn-hover" wx:else data-i="{{index}}" bindtap="apply">去处理：应用这个调整</button>
+            </view>
+          </view>
+        </view>
+      </view>
+      <view class="sec-foot">基于近四周的复盘。调整只有你确认后才会生效。</view>
+    </block>
+
+    <view class="group" style="margin-top:32rpx" wx:if="{{!trends}}"><view class="row sub">记录再多几天，我才能看出你的规律。</view></view>
+    <block wx:else>
+      <view class="sec-head"><text>近 4 周</text></view>
+      <view class="group"><view class="row" wx:for="{{trends.stats}}" wx:key="0"><view class="grow">{{item[0]}}</view><view class="value">{{item[1]}}</view></view></view>
+
+      <view class="sec-head"><text>心情与压力</text></view>
+      <view class="group">
+        <view class="row top"><view class="grow">
+          <canvas type="2d" id="trend" style="width:100%;height:320rpx" />
+          <view class="caption" style="display:flex;gap:24rpx;margin-top:8rpx"><text><text style="color:#06a05a">●</text> 心情</text><text><text style="color:#2a6ff0">●</text> 压力</text></view>
+        </view></view>
+      </view>
+
+      <block wx:if="{{trends.sources.length}}">
+        <view class="sec-head"><text>压力来源</text></view>
+        <view class="group">
+          <view class="row" wx:for="{{trends.sources}}" wx:key="k">
+            <view style="width:96rpx;flex-shrink:0">{{item.k}}</view>
+            <view class="bar grow"><view class="bar-fill" style="width:{{item.pct}}%" /></view>
+            <view class="foot" style="width:80rpx;text-align:right">{{item.n}} 天</view>
+          </view>
+        </view>
+      </block>
+    </block>
+  </block>
+</view>

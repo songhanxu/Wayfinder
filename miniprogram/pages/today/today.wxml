@@ -1,0 +1,94 @@
+<import src="/templates/task.wxml" />
+<splash wx:if="{{splash}}" ready="{{ready}}" binddone="onSplashDone" />
+
+<view class="page" wx:if="{{vm}}">
+  <view class="demo-bar" wx:if="{{vm.demo}}">
+    <view class="grow">正在查看示例：小周，边上班边备考雅思。你自己的数据不受影响。</view>
+    <button class="btn" hover-class="btn-hover" bindtap="exitDemo">退出示例</button>
+  </view>
+
+  <view class="date-line">{{vm.dateText}}</view>
+  <view class="greet">{{vm.hello}}</view>
+  <view class="tag" style="margin-left:8rpx" wx:if="{{vm.offline}}">离线模式 · 本地规则引擎</view>
+
+  <block wx:if="{{vm.hasGoals}}">
+    <view class="sec-head"><text>本周</text><text>{{vm.weekText}}</text></view>
+    <view class="group">
+      <view class="row" hover-class="row-hover" wx:if="{{vm.focus}}" bindtap="openGoal">
+        <view class="grow stack">
+          <view class="foot">{{vm.focus.title}}</view>
+          <view class="title3">{{vm.focus.head}}</view>
+        </view>
+        <view class="chevron" />
+      </view>
+      <view class="row top" wx:if="{{vm.next}}">
+        <view class="check-hit" data-goal="{{vm.next.goalId}}" data-id="{{vm.next.id}}" data-status="todo" bindtap="toggleTask"><view class="check" /></view>
+        <view class="grow stack" bindlongpress="taskMenu" data-goal="{{vm.next.goalId}}" data-id="{{vm.next.id}}" data-status="todo">
+          <view class="caption">{{vm.next.tip}}</view>
+          <view class="headline">{{vm.next.title}}</view>
+          <view class="foot one-line">{{vm.next.meta}}</view>
+        </view>
+      </view>
+      <view class="row sub" wx:if="{{vm.allDone}}">这周的安排都完成了，可以休息一下。</view>
+      <template is="task" wx:for="{{vm.rest}}" wx:key="id" data="{{t: item, showGoal: vm.multi}}" />
+    </view>
+    <view class="sec-foot">完成后也可以在复盘时告诉我，我会自动打勾。长按任务可以跳过。</view>
+  </block>
+
+  <view class="group" style="margin-top:32rpx" wx:else>
+    <view class="empty">
+      <view class="headline">还没有目标</view>
+      <view class="sub">告诉我你正在准备的事，比如一场考试。我会排出每周做得到的计划，落后时帮你重新调整。</view>
+      <button class="btn" hover-class="btn-hover" style="margin-top:12rpx" bindtap="toGoals">设定第一个目标</button>
+    </view>
+  </view>
+
+  <view class="group" style="margin-top:32rpx" wx:if="{{vm.showPrompt}}">
+    <view class="row" hover-class="row-hover" bindtap="toReview">
+      <view class="app-icon"><image src="/images/mic.png" /></view>
+      <view class="grow">
+        <view>花两分钟说说今天</view>
+        <view class="foot">做了什么、忙不忙，我会帮你同步进度，不用手动打勾</view>
+      </view>
+      <view class="chevron" />
+    </view>
+  </view>
+
+  <block wx:if="{{vm.insights.length}}">
+    <view class="sec-head"><text>路书发现</text><text>{{vm.insights.length}} 条待处理</text></view>
+    <view class="group">
+      <view class="row top" wx:for="{{vm.insights}}" wx:key="id">
+        <view class="grow stack">
+          <view class="caption"><text style="color:{{item.color}}">●</text>  主动发现 · {{item.when}}</view>
+          <view class="headline">{{item.title}}</view>
+          <view class="sub">{{item.body}}</view>
+          <view class="disclose" wx:if="{{item.evidence.length}}" data-index="{{index}}" bindtap="toggleEvidence"><text>依据（{{item.evidence.length}} 条记录）</text><view class="chevron {{item.open ? 'open' : ''}}" /></view>
+          <view class="bullets foot" wx:if="{{item.open}}">
+            <view class="bullet foot" wx:for="{{item.evidence}}" wx:for-item="e" wx:key="*this">{{e}}</view>
+          </view>
+          <view class="btn-row" style="margin-top:8rpx">
+            <button class="btn" hover-class="btn-hover" wx:if="{{item.action}}" data-type="{{item.action.type}}" data-target="{{item.action.targetId}}" bindtap="doInsight">{{item.action.label}}</button>
+            <button class="btn ghost" hover-class="btn-hover" data-id="{{item.id}}" bindtap="dismiss">{{item.action ? '暂时忽略' : '知道了'}}</button>
+          </view>
+        </view>
+      </view>
+    </view>
+  </block>
+
+  <block wx:if="{{vm.habits.length}}">
+    <view class="sec-head"><text>今日习惯</text></view>
+    <view class="group">
+      <view class="row" wx:for="{{vm.habits}}" wx:key="id">
+        <view class="check-hit" data-id="{{item.id}}" data-state="{{item.state}}" bindtap="toggleHabit">
+          <view class="check {{item.state}}">{{item.state === 'done' ? '✓' : item.state === 'miss' ? '✕' : ''}}</view>
+        </view>
+        <view class="grow" data-id="{{item.id}}" bindtap="openHabit">
+          <view>{{item.title}}</view>
+          <view class="foot" wx:if="{{item.cue}}">{{item.cue}}</view>
+        </view>
+        <view class="dots"><view class="dot {{d}}" wx:for="{{item.dots}}" wx:for-item="d" wx:key="index" /></view>
+      </view>
+    </view>
+    <view class="sec-foot">点一下是做到了，再点一下是没做到。</view>
+  </block>
+</view>

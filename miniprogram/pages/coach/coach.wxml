@@ -1,0 +1,13 @@
+<view class="page">
+  <view class="group" style="margin-top:32rpx">
+    <view class="row" hover-class="row-hover" wx:for="{{list}}" wx:key="id" data-id="{{item.id}}" bindtap="open">
+      <view class="grow stack">
+        <view style="display:flex;justify-content:space-between;align-items:center"><view class="tag link">{{item.skill}}</view><view class="caption">{{item.hist}}</view></view>
+        <view class="headline">{{item.title}}</view>
+        <view class="foot">{{item.brief}}</view>
+      </view>
+      <view class="chevron" />
+    </view>
+  </view>
+  <view class="sec-foot">结束后按条理、完整、具体、得体四个维度打分。同一场景多练几次，就能看到分数的变化。</view>
+</view>

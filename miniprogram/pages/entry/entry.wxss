@@ -1,0 +1,1 @@
+.convo { background: var(--chat-bg); border-radius: 20rpx; padding: 28rpx 24rpx 4rpx; }

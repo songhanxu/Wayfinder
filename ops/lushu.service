@@ -1,0 +1,28 @@
+# 路书后端：systemd 守护，开机自启，挂了自动重启
+# 安装：sudo cp ops/lushu.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now lushu
+[Unit]
+Description=Lushu backend
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lushu
+Group=lushu
+WorkingDirectory=/srv/lushu
+EnvironmentFile=/srv/lushu/.env
+Environment=NODE_ENV=production
+UMask=0077
+ExecStart=/usr/bin/env NODE_ENV=production AUTH_REQUIRED=1 HOST=127.0.0.1 /usr/bin/node --experimental-strip-types --experimental-sqlite --no-warnings server/index.ts --serve-dist
+Restart=always
+RestartSec=3
+# 只允许写数据和日志目录
+ReadWritePaths=/srv/lushu/data
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

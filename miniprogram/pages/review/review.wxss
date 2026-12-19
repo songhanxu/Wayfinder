@@ -1,0 +1,5 @@
+.chat-page { height: 100vh; display: flex; flex-direction: column; }
+.chat-scroll { flex: 1; height: 0; }
+.composer { position: static; padding-bottom: 16rpx; }
+.card { background: var(--card); border-radius: 20rpx; padding: 24rpx; margin-bottom: 28rpx; }
+.mini-row { display: flex; align-items: center; gap: 20rpx; padding: 10rpx 0; }

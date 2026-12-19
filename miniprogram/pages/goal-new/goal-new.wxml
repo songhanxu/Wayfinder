@@ -1,0 +1,44 @@
+<view class="page">
+  <view class="sec-head"><text>你想达成什么</text></view>
+  <view class="group">
+    <view class="row"><input class="field-left" placeholder="例如：12 月 20 日考过雅思 7 分" placeholder-class="placeholder" value="{{title}}" data-k="title" bindinput="onInput" /></view>
+  </view>
+
+  <view class="sec-head"><text>根据你的情况推荐</text></view>
+  <view class="group">
+    <view class="row sub" wx:if="{{!suggestions}}">正在根据你的情况推荐…</view>
+    <view class="row" hover-class="row-hover" wx:for="{{suggestions}}" wx:key="title" data-i="{{index}}" bindtap="pick">
+      <view class="grow"><view>{{item.title}}</view><view class="foot">{{item.reason}}</view></view>
+      <view class="text-btn foot">填入</view>
+    </view>
+  </view>
+
+  <view class="sec-head"><text>为什么想做</text></view>
+  <view class="group">
+    <view class="row"><textarea class="area" auto-height placeholder="可选" placeholder-class="placeholder" value="{{why}}" data-k="why" bindinput="onInput" /></view>
+  </view>
+  <view class="sec-foot">在你动摇的时候，我会用它提醒你。</view>
+
+  <view class="sec-head"><text>截止日</text></view>
+  <view class="group">
+    <view class="row">
+      <view class="seg grow" style="margin:0">
+        <view class="seg-item {{fixed ? 'on' : ''}}" data-v="1" bindtap="setFixed">不能改</view>
+        <view class="seg-item {{!fixed ? 'on' : ''}}" data-v="0" bindtap="setFixed">可以调整</view>
+      </view>
+    </view>
+    <picker mode="date" start="{{minDate}}" value="{{deadline}}" bindchange="onDate">
+      <view class="row" hover-class="row-hover"><view class="grow">日期</view><view class="value">{{deadline}}</view><view class="chevron" /></view>
+    </picker>
+    <view class="row">
+      <view class="grow">每周投入 {{hours}} 小时</view>
+      <view class="stepper">
+        <view class="stepper-btn" hover-class="row-hover" data-d="-1" bindtap="step">−</view>
+        <view class="stepper-btn" hover-class="row-hover" data-d="1" bindtap="step">＋</view>
+      </view>
+    </view>
+  </view>
+  <view class="sec-foot">{{fixed ? '考试、比赛这类日子不能改。落后时我会帮你缩小范围、保住核心任务，而不是往后推。每周投入按工作忙的时候算。' : '落后时可以把截止日往后顺延。每周投入按工作忙的时候算。'}}</view>
+
+  <button class="btn block" style="margin-top:48rpx" hover-class="btn-hover" disabled="{{!title || saving}}" bindtap="save">生成计划</button>
+</view>

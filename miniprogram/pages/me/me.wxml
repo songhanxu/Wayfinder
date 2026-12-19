@@ -1,0 +1,98 @@
+<view class="page" wx:if="{{vm}}">
+  <view class="group" style="margin-top:16rpx">
+    <view class="row">
+      <view class="avatar" style="width:120rpx;height:120rpx;border-radius:20rpx;font-size:48rpx;font-weight:700;color:#fff">{{vm.initial}}</view>
+      <view class="grow"><view class="title3">{{vm.name}}</view><view class="sub" wx:if="{{vm.meta}}">{{vm.meta}}</view></view>
+    </view>
+    <view class="row text-btn" hover-class="row-hover" bindtap="edit">编辑资料</view>
+  </view>
+  <view class="sec-foot">我对你的了解都在这里。你可以决定哪些信息允许 AI 使用，也可以随时修改或删除。</view>
+
+  <view class="sec-head"><text>关于</text></view>
+  <view class="group">
+    <view class="row" hover-class="row-hover" bindtap="legal" data-doc="privacy"><view class="grow">隐私政策</view><view class="chevron" /></view>
+    <view class="row" hover-class="row-hover" bindtap="legal" data-doc="terms"><view class="grow">用户协议</view><view class="chevron" /></view>
+  </view>
+
+  <view class="sec-head"><text>账号</text></view>
+  <view class="group">
+    <block wx:if="{{vm.loggedIn}}">
+      <view class="row"><view class="grow">手机号</view><view class="value">{{vm.phone}}</view></view>
+      <view class="row text-btn" hover-class="row-hover" bindtap="logout">退出登录</view>
+    </block>
+    <view class="row" hover-class="row-hover" wx:else bindtap="login">
+      <view class="icon" style="background:var(--green)">登</view>
+      <view class="grow"><view>手机号登录</view><view class="foot">登录后数据跟着账号走，换手机也不会丢</view></view>
+      <view class="chevron" />
+    </view>
+  </view>
+
+  <view class="group" style="margin-top:40rpx">
+    <view class="row" hover-class="row-hover" bindtap="records">
+      <view class="icon" style="background:var(--green)">记</view>
+      <view class="grow"><view>记录</view><view class="foot">复盘时间线，以及哪些生活因素在影响你的目标</view></view>
+      <view class="chevron" />
+    </view>
+    <view class="row" hover-class="row-hover" bindtap="explore">
+      <view class="icon" style="background:var(--link)">探</view>
+      <view class="grow"><view>探索</view><view class="foot">人生模拟器、情境对话训练等实验工具</view></view>
+      <view class="chevron" />
+    </view>
+  </view>
+
+  <view class="sec-head"><text>基本情况</text></view>
+  <view class="group">
+    <view class="row" wx:for="{{vm.basics}}" wx:key="0"><view class="grow">{{item[0]}}</view><view class="value">{{item[1]}}</view></view>
+  </view>
+
+  <view class="sec-head"><text>AI 可以使用哪些信息</text></view>
+  <view class="group">
+    <view class="row" wx:for="{{vm.perms}}" wx:key="key">
+      <view class="grow"><view>{{item.title}}</view><view class="caption">{{item.desc}}</view></view>
+      <switch color="#07c160" checked="{{item.on}}" data-key="{{item.key}}" bindchange="setPerm" />
+    </view>
+  </view>
+
+  <view class="sec-head"><text>{{vm.memHead}}</text></view>
+  <view class="group">
+    <view class="row" wx:for="{{vm.memory}}" wx:key="id" data-id="{{item.id}}" bindlongpress="memoryMenu">
+      <view class="grow"><view class="{{item.aiUsable ? '' : 'sub'}}">{{item.content}}</view><view class="caption">{{item.meta}}</view></view>
+      <switch color="#07c160" checked="{{item.aiUsable}}" data-id="{{item.id}}" bindchange="setMemory" />
+    </view>
+    <view class="row">
+      <input class="field-left" placeholder="告诉我一件事，例如：每周三晚上陪家人" placeholder-class="placeholder" value="{{newMemory}}" confirm-type="done" bindinput="onMemory" bindconfirm="addMemory" />
+      <view class="text-btn {{newMemory ? '' : 'faint'}}" bindtap="addMemory">记住</view>
+    </view>
+  </view>
+  <view class="sec-foot">开关关闭后 AI 不会使用这条记忆；长按可以删除。</view>
+
+  <view class="sec-head"><text>数据与模型</text></view>
+  <view class="group">
+    <block wx:if="{{vm.account.aiAvailable}}">
+      <view class="row">
+        <view class="grow">允许使用云端 AI</view>
+        <switch color="#07c160" checked="{{vm.account.aiConsent}}" bindchange="setCloud" />
+      </view>
+      <view class="row sub">开启后，将按需向 {{vm.account.aiProvider}} 发送对话、画像、目标、习惯及已授权的记忆、复盘和财务信息。关闭后改用规则分析。</view>
+      <view class="row" wx:if="{{vm.account.aiConsent}}">今日剩余模型调用 {{vm.account.aiRemaining}} 次</view>
+    </block>
+    <view class="row"><view class="grow">分析方式</view><view class="value">{{vm.model}}</view></view>
+    <view class="row" wx:if="{{debug}}">
+      <input class="field-left" type="text" placeholder="服务器地址" placeholder-class="placeholder" value="{{server}}" bindinput="onServer" />
+      <view class="text-btn" bindtap="connect">连接</view>
+    </view>
+  </view>
+  <view class="sec-foot" wx:if="{{debug}}">开发调试时可以填运行后端的电脑地址，例如 http://192.168.1.10:8787；正式发布需要 HTTPS 域名。</view>
+
+  <view class="group" style="margin-top:48rpx">
+    <block wx:if="{{vm.demo}}">
+      <view class="row text-btn" hover-class="row-hover" bindtap="exitDemo">退出示例，回到我的数据</view>
+      <view class="row text-btn" hover-class="row-hover" bindtap="demo">重置示例</view>
+    </block>
+    <block wx:else>
+      <view class="row text-btn" hover-class="row-hover" bindtap="demo">查看示例数据</view>
+      <view class="row text-btn danger" hover-class="row-hover" bindtap="reset">清空所有数据</view>
+      <view class="row text-btn danger" hover-class="row-hover" wx:if="{{vm.loggedIn}}" bindtap="deleteAccount">注销账号</view>
+    </block>
+  </view>
+</view>

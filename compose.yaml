@@ -1,0 +1,28 @@
+services:
+  lushu:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      AUTH_REQUIRED: "1"
+      TRUST_PROXY: "1"
+      HOST: "0.0.0.0"
+      PORT: "8787"
+      DB_FILE: /srv/lushu/data/lushu.db
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./data:/srv/lushu/data
+    networks:
+      - gateway
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+networks:
+  gateway:
+    name: lushu_gateway
+    external: true

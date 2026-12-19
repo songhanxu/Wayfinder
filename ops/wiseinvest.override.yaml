@@ -1,0 +1,14 @@
+# 与慧投原有 compose 文件合并，只扩展 nginx 的网络和挂载。
+services:
+  nginx:
+    networks:
+      - default
+      - lushu_gateway
+    volumes:
+      - /srv/lushu/ops/runtime/nginx.conf:/etc/nginx/nginx.conf:ro
+      - /srv/lushu/ops/nginx-lushu.conf:/etc/nginx/lushu-site.inc:ro
+      - /srv/lushu/ops/lushu-location.inc:/etc/nginx/lushu-location.inc:ro
+      - /home/ubuntu/ssl/lushu.space:/etc/nginx/lushu-tls:ro
+networks:
+  lushu_gateway:
+    external: true

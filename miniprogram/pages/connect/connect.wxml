@@ -1,0 +1,11 @@
+<view class="page">
+  <view class="group" style="margin-top:32rpx"><view class="row sub">{{error}}</view></view>
+  <block wx:if="{{debug}}">
+  <view class="sec-head"><text>服务器地址</text></view>
+  <view class="group">
+    <view class="row"><input class="field-left" placeholder="http://192.168.1.10:8787" placeholder-class="placeholder" value="{{url}}" bindinput="onInput" /></view>
+  </view>
+  <view class="sec-foot">开发者工具里需要在“详情 → 本地设置”勾选“不校验合法域名”；真机预览要打开调试模式。正式发布需要在小程序后台配置 HTTPS 域名。</view>
+  </block>
+  <button class="btn block" style="margin-top:48rpx" hover-class="btn-hover" loading="{{busy}}" bindtap="retry">重新连接</button>
+</view>

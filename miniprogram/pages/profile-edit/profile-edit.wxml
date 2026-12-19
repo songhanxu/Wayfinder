@@ -1,0 +1,28 @@
+<view class="page" wx:if="{{f}}">
+  <view class="group" style="margin-top:32rpx">
+    <view class="row"><view>称呼</view><input class="field" value="{{f.name}}" data-k="name" bindinput="onInput" /></view>
+    <view class="row"><view>职业</view><input class="field" value="{{f.occupation}}" data-k="occupation" bindinput="onInput" /></view>
+    <view class="row"><view>学历</view><input class="field" value="{{f.education}}" data-k="education" bindinput="onInput" /></view>
+    <view class="row"><view>年龄</view><input class="field" type="digit" value="{{f.age}}" data-k="age" bindinput="onInput" /></view>
+    <view class="row"><view>工作年限</view><input class="field" type="digit" value="{{f.yearsExp}}" data-k="yearsExp" bindinput="onInput" /></view>
+    <view class="row"><view>每周可投入（小时）</view><input class="field" type="digit" value="{{f.weeklyHours}}" data-k="weeklyHours" bindinput="onInput" /></view>
+  </view>
+
+  <view class="sec-head"><text>财务（可不填）</text></view>
+  <view class="group">
+    <view class="row"><view>年收入（万）</view><input class="field" type="digit" placeholder="未填写" placeholder-class="placeholder" value="{{f.annualIncome}}" data-k="annualIncome" bindinput="onInput" /></view>
+    <view class="row"><view>资产（万）</view><input class="field" type="digit" placeholder="未填写" placeholder-class="placeholder" value="{{f.assets}}" data-k="assets" bindinput="onInput" /></view>
+    <view class="row"><view>每月开销（万）</view><input class="field" type="digit" placeholder="未填写" placeholder-class="placeholder" value="{{f.monthlyExpense}}" data-k="monthlyExpense" bindinput="onInput" /></view>
+    <picker range="{{risks}}" value="{{riskIndex}}" bindchange="onRisk">
+      <view class="row" hover-class="row-hover"><view class="grow">风险偏好</view><view class="value">{{risks[riskIndex]}}</view><view class="chevron" /></view>
+    </picker>
+  </view>
+  <view class="sec-foot">只用于人生模拟器。留空就不会提供给 AI。</view>
+
+  <view class="group" style="margin-top:40rpx">
+    <view class="row"><input class="field-left" placeholder="技能，用逗号分隔" placeholder-class="placeholder" value="{{f.skills}}" data-k="skills" bindinput="onInput" /></view>
+    <view class="row"><input class="field-left" placeholder="最看重什么，用逗号分隔" placeholder-class="placeholder" value="{{f.priorities}}" data-k="priorities" bindinput="onInput" /></view>
+  </view>
+
+  <button class="btn block" style="margin-top:48rpx" hover-class="btn-hover" loading="{{saving}}" bindtap="save">保存</button>
+</view>

@@ -1,0 +1,232 @@
+import Foundation
+import Security
+import SwiftUI
+
+/// 登录 token 存在钥匙串里，卸载重装前一直有效，不进 iCloud 备份
+enum TokenStore {
+    #if DEBUG
+    private static let service = "com.lifecopilot.session.debug"
+    #else
+    private static let service = "com.lifecopilot.session"
+    #endif
+    private static let deviceKey = "com.lifecopilot.device"
+
+    // 历史版本没有为会话指定账户键。Keychain 将其存为一个空字符串。
+    static func read() -> String? { read("") }
+
+    /// 设备标识：保存在钥匙串里，卸载重装也还在，用来认领这台设备之前的匿名数据
+    static func deviceId() -> String {
+        if let v = read(deviceKey) { return v }
+        let v = UUID().uuidString
+        write(v, key: deviceKey)
+        return v
+    }
+
+    private static func read(_ key: String) -> String? {
+        let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key, kSecReturnData as String: true, kSecMatchLimit as String: kSecMatchLimitOne]
+        var out: AnyObject?
+        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let d = out as? Data else { return nil }
+        return String(data: d, encoding: .utf8)
+    }
+
+    private static func write(_ v: String, key: String) {
+        let base: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: key]
+        SecItemDelete(base as CFDictionary)
+        var add = base
+        add[kSecValueData as String] = Data(v.utf8)
+        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        SecItemAdd(add as CFDictionary, nil)
+    }
+
+    static func write(_ token: String?) {
+        if let token { write(token, key: "") }
+        else {
+            let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: ""]
+            SecItemDelete(q as CFDictionary)
+        }
+    }
+}
+
+/// 访问 Node 后端（与 web 端共用同一套 /api）
+struct APIClient {
+    var baseURL: String
+    var token: String? = nil
+
+    struct ServerError: LocalizedError {
+        var message: String
+        var status: Int = 0
+        var errorDescription: String? { message }
+    }
+
+    func request<T: Decodable>(_ path: String, method: String = "GET", body: Encodable? = nil, as type: T.Type = T.self) async throws -> T {
+        var rawBase = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
+        if !rawBase.isEmpty && !rawBase.lowercased().hasPrefix("http://") && !rawBase.lowercased().hasPrefix("https://") {
+            rawBase = "http://" + rawBase
+        }
+        guard let url = URL(string: rawBase + "/api" + path) else {
+            throw ServerError(message: "服务器地址无效，请在“我的”里检查")
+        }
+        var req = URLRequest(url: url, timeoutInterval: 90)
+        req.httpMethod = body == nil ? method : (method == "GET" ? "POST" : method)
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONEncoder().encode(AnyEncodable(body))
+        }
+        let data: Data
+        let resp: URLResponse
+        do {
+            (data, resp) = try await URLSession.shared.data(for: req)
+        } catch {
+            throw ServerError(message: "连不上服务器（\(rawBase)）：\(error.localizedDescription)")
+        }
+        let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        if status >= 400 {
+            let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
+            throw ServerError(message: msg ?? "请求失败（\(status)）", status: status)
+        }
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+}
+
+private struct AnyEncodable: Encodable {
+    let value: Encodable
+    init(_ value: Encodable) { self.value = value }
+    func encode(to encoder: Encoder) throws { try value.encode(to: encoder) }
+}
+
+/// 任意返回值都接受，用于只关心成败的接口
+struct Ignored: Decodable {
+    init(from decoder: Decoder) throws {}
+}
+
+@MainActor
+final class Store: ObservableObject {
+    /// 正式版连正式域名；调试版默认连开发服务器，可以在“我的”里改
+    #if DEBUG
+    @AppStorage("debugServerURL") var serverURL = Store.defaultServer
+    #else
+    let serverURL = Store.defaultServer
+    #endif
+
+    static var defaultServer: String {
+        #if DEBUG
+        return "http://localhost:8787"
+        #else
+        return "https://api.lushu.space"
+        #endif
+    }
+    @Published var state: AppState?
+    @Published var llm = LLMInfo(enabled: false, model: nil)
+    @Published var today = DateUtil.today()
+    @Published var demo = false
+    @Published var error: String?
+    /// 访客和注册用户都有会话，只有后者可跨设备登录。
+    @Published private(set) var token: String? = TokenStore.read()
+    @Published var account: AccountInfo?
+
+    var api: APIClient { APIClient(baseURL: serverURL, token: token) }
+    var loggedIn: Bool { token != nil && account?.loggedIn == true && account?.anonymous == false }
+
+    func setToken(_ t: String?) {
+        state = nil
+        account = nil
+        error = nil
+        TokenStore.write(t)
+        token = t
+    }
+
+    /// 登录成功后：保存 token，重新加载这个账户的数据
+    func signIn(token t: String) async {
+        setToken(t)
+        state = nil
+        await boot()
+    }
+
+    func signOut() async {
+        _ = try? await api.request("/auth/logout", method: "POST", body: [String: String](), as: Ignored.self)
+        setToken(nil)
+        state = nil
+        await boot()
+    }
+
+    /// 同意隐私政策与用户协议
+    func acceptPrivacy() async {
+        guard let version = account?.privacyVersion else { return }
+        do {
+            _ = try await api.request("/account/privacy", method: "POST", body: ["version": version], as: Ignored.self)
+            await refresh()
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func deleteAccount() async throws {
+        _ = try await api.request("/account", method: "DELETE", as: Ignored.self)
+        setToken(nil)
+        state = nil
+        await boot()
+    }
+
+    func refresh(recover: Bool = true) async {
+        guard let session = token else { return }
+        let client = api
+        do {
+            let current: AccountInfo = try await client.request("/account")
+            guard token == session else { return }
+            account = current
+            guard current.privacyAccepted == true else { state = nil; error = nil; return }
+            let r: StateResponse = try await client.request("/state")
+            guard token == session else { return }
+            state = r.state
+            llm = r.llm
+            today = r.today
+            demo = r.demo ?? false
+            error = nil
+        } catch {
+            // token 失效（在别处退出、账户已注销）：回到未登录状态再试一次
+            guard token == session else { return }
+            if let e = error as? APIClient.ServerError, e.status == 401 {
+                setToken(nil)
+                if recover { await boot(recover: false) }
+                else { self.error = e.localizedDescription }
+                return
+            }
+            self.error = error.localizedDescription
+        }
+    }
+
+    /// 没有登录 token 时先拿一个设备匿名账户，保证每台设备的数据互不可见
+    private func ensureToken() async throws {
+        guard token == nil else { return }
+        struct R: Decodable { var token: String }
+        let r: R = try await api.request("/auth/anonymous", method: "POST", body: ["deviceId": TokenStore.deviceId()])
+        if token == nil { setToken(r.token) }
+    }
+
+    func boot(recover: Bool = true) async {
+        do { try await ensureToken() }
+        catch { self.error = error.localizedDescription; return }
+        await refresh(recover: recover)
+        guard state != nil, error == nil, account?.privacyAccepted == true else { return }
+        _ = try? await api.request("/insights/scan", method: "POST", body: [String: String](), as: Ignored.self)
+        await refresh()
+    }
+
+    func setCloudAI(_ enabled: Bool) async throws {
+        guard let info = account, let version = info.privacyVersion, let provider = info.aiProvider else { return }
+        struct Consent: Encodable { var enabled: Bool; var provider: String; var version: String }
+        try await act("/account/ai", body: Consent(enabled: enabled, provider: provider, version: version), as: Ignored.self)
+    }
+
+    /// 调用接口后刷新全局状态
+    @discardableResult
+    func act<T: Decodable>(_ path: String, method: String = "POST", body: Encodable? = nil, as type: T.Type = Ignored.self) async throws -> T {
+        let r: T = try await api.request(path, method: method, body: body ?? [String: String](), as: T.self)
+        await refresh()
+        return r
+    }
+
+    /// 只调用、不刷新（对话类接口）
+    func call<T: Decodable>(_ path: String, body: Encodable, as type: T.Type) async throws -> T {
+        try await api.request(path, method: "POST", body: body, as: T.self)
+    }
+}

@@ -1,0 +1,28 @@
+<view class="page" wx:if="{{e}}">
+  <view class="group" style="margin-top:32rpx"><view class="row">{{e.summary}}</view></view>
+  <view class="group">
+    <view class="row"><view class="grow">心情</view><view class="value">{{e.moodText}}</view></view>
+    <view class="row"><view class="grow">压力</view><view class="value">{{e.stressText}}</view></view>
+    <view class="row" wx:if="{{e.bedtime}}"><view class="grow">入睡</view><view class="value">{{e.bedtime}}</view></view>
+  </view>
+  <block wx:if="{{e.events.length}}">
+    <view class="sec-head"><text>事件</text></view>
+    <view class="group"><view class="row" wx:for="{{e.events}}" wx:key="*this">{{item}}</view></view>
+  </block>
+  <block wx:if="{{e.updates.length}}">
+    <view class="sec-head"><text>同步的目标进展</text></view>
+    <view class="group"><view class="row" wx:for="{{e.updates}}" wx:key="id"><view>{{item.text}}<text class="sub" wx:if="{{item.note}}">：{{item.note}}</text></view></view></view>
+  </block>
+  <block wx:if="{{e.habits.length}}">
+    <view class="sec-head"><text>同步的习惯打卡</text></view>
+    <view class="group"><view class="row" wx:for="{{e.habits}}" wx:key="id">{{item.text}}</view></view>
+  </block>
+  <view class="sec-head"><text>原始对话</text></view>
+  <view class="convo">
+    <view class="msg {{item.role === 'user' ? 'me' : ''}}" wx:for="{{e.messages}}" wx:key="index">
+      <view class="avatar" wx:if="{{item.role !== 'user'}}"><image src="/images/avatar-ai.png" /></view>
+      <view class="bubble"><text user-select>{{item.content}}</text></view>
+      <view class="avatar me" wx:if="{{item.role === 'user'}}"><image src="/images/avatar-me.png" /></view>
+    </view>
+  </view>
+</view>

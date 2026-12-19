@@ -1,0 +1,22 @@
+<!-- 任务行：data 里传 t（taskVM 的结果）和 showGoal -->
+<template name="task">
+  <view class="row top">
+    <view class="check-hit" data-goal="{{t.goalId}}" data-id="{{t.id}}" data-status="{{t.status}}" data-history="{{t.history}}" bindtap="toggleTask">
+      <view class="check {{t.status === 'done' ? 'done' : t.status === 'skipped' ? 'skip' : ''}}" style="{{t.history ? 'opacity:.4' : ''}}">{{t.status === 'done' ? '✓' : t.status === 'skipped' ? '–' : ''}}</view>
+    </view>
+    <view class="grow stack" style="gap:4rpx" data-goal="{{t.goalId}}" data-id="{{t.id}}" data-status="{{t.status}}" data-history="{{t.history}}" bindlongpress="taskMenu">
+      <view class="{{t.status === 'done' ? 'strike' : t.history ? 'sub' : ''}}">{{t.title}}</view>
+      <view class="foot">
+        <text class="{{t.late ? 'red' : ''}}">{{t.dueText}}</text>
+        <text>  {{t.estimateHours}} 小时</text>
+        <text wx:if="{{showGoal}}">  {{t.goalTitle}}</text>
+        <text wx:if="{{t.statusText}}">  {{t.statusText}}</text>
+        <text class="link" wx:if="{{t.evidence}}">  来自复盘</text>
+      </view>
+      <view wx:if="{{t.reasonText}}">
+        <view class="tag amber" data-goal="{{t.goalId}}" data-id="{{t.id}}" catchtap="changeReason">没做的原因：{{t.reasonText}} ⌄</view>
+        <view class="caption" style="margin-top:4rpx" wx:if="{{t.reasonNote}}">“{{t.reasonNote}}”</view>
+      </view>
+    </view>
+  </view>
+</template>

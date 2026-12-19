@@ -1,0 +1,65 @@
+<view class="page" wx:if="{{vm}}">
+  <view class="seg">
+    <view class="seg-item {{tab === 0 ? 'on' : ''}}" data-i="0" bindtap="setTab">目标</view>
+    <view class="seg-item {{tab === 1 ? 'on' : ''}}" data-i="1" bindtap="setTab">习惯</view>
+    <view class="seg-item {{tab === 2 ? 'on' : ''}}" data-i="2" bindtap="setTab">阶段总结</view>
+  </view>
+
+  <block wx:if="{{tab === 0}}">
+    <view class="group" wx:if="{{!vm.goals.length}}">
+      <view class="empty">
+        <view class="headline">还没有目标</view>
+        <view class="sub">告诉我你想达成什么，我会先分析可行性，再拆成每周可以执行的任务。</view>
+        <button class="btn" hover-class="btn-hover" style="margin-top:12rpx" bindtap="newGoal">设定目标</button>
+      </view>
+    </view>
+    <block wx:else>
+      <view class="group" wx:for="{{vm.goals}}" wx:key="id">
+        <view class="row" hover-class="row-hover" data-id="{{item.id}}" bindtap="openGoal">
+          <view class="grow stack" style="gap:12rpx">
+            <view style="display:flex;justify-content:space-between;align-items:center">
+              <view class="tag {{item.tagClass}}">{{item.tag}}</view>
+              <view class="caption">{{item.deadline}}</view>
+            </view>
+            <view class="headline" style="{{item.status === 'active' ? '' : 'color:var(--ink-2)'}}">{{item.title}}</view>
+            <view class="bar"><view class="bar-fill" style="width:{{item.rate}}%;{{item.behind ? 'background:var(--amber)' : ''}}" /><view class="bar-mark" style="left:{{item.expected}}%" /></view>
+            <view class="caption">已完成 {{item.rate}}% · 竖线是此刻应完成的位置</view>
+            <view class="foot link one-line" wx:if="{{item.mention}}">{{item.mention}}</view>
+          </view>
+          <view class="chevron" />
+        </view>
+      </view>
+      <button class="btn block ghost" hover-class="btn-hover" style="margin-top:32rpx;background:var(--card)" bindtap="newGoal">＋ 新目标</button>
+    </block>
+  </block>
+
+  <block wx:if="{{tab === 1}}">
+    <view class="group" wx:if="{{vm.habits.length}}">
+      <view class="row" hover-class="row-hover" wx:for="{{vm.habits}}" wx:key="id" data-id="{{item.id}}" bindtap="openHabit">
+        <view class="grow stack" style="gap:10rpx">
+          <view>{{item.title}}</view>
+          <view class="dots"><view class="dot {{d}}" wx:for="{{item.dots}}" wx:for-item="d" wx:key="index" /></view>
+          <view class="foot">近 14 天 {{item.count}} 次</view>
+        </view>
+        <view class="chevron" />
+      </view>
+    </view>
+    <view class="group" style="{{vm.habits.length ? 'margin-top:24rpx' : ''}}">
+      <view class="row text-btn" hover-class="row-hover" bindtap="newHabit">＋ 新习惯</view>
+    </view>
+    <view class="sec-foot">我不只记录你有没有做到，还会结合作息和日记分析为什么没做到，帮你把习惯重新设计得更容易坚持。</view>
+  </block>
+
+  <block wx:if="{{tab === 2}}">
+    <view class="group">
+      <view class="row sub" wx:if="{{!vm.reports.length}}">还没有阶段总结。在目标详情里生成，或者等阶段结束时我来提醒你。</view>
+      <view class="row" hover-class="row-hover" wx:for="{{vm.reports}}" wx:key="id" data-id="{{item.id}}" bindtap="openReport">
+        <view class="grow">
+          <view>{{item.goal}}</view>
+          <view class="foot">{{item.range}} · 完成率 {{item.rate}}%</view>
+        </view>
+        <view class="chevron" />
+      </view>
+    </view>
+  </block>
+</view>

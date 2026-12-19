@@ -1,0 +1,37 @@
+<view class="page" wx:if="{{vm && vm.missing}}"><view class="empty sub">总结不存在</view></view>
+<view class="page" wx:elif="{{vm}}">
+  <view class="group" style="margin-top:32rpx">
+    <view class="row">
+      <view class="grow center"><view class="num">{{vm.rate}}%</view><view class="foot">期间完成率</view></view>
+      <view class="grow center"><view class="num">{{vm.overall}}%</view><view class="foot">整体进度</view></view>
+      <view class="grow center"><view class="num faint">{{vm.expected}}%</view><view class="foot">应完成</view></view>
+    </view>
+  </view>
+  <view class="sec-foot">{{vm.foot}} · 完成 {{vm.doneCount}}/{{vm.totalCount}} 项{{vm.adjustedCount ? ' · 调整过 ' + vm.adjustedCount + ' 项' : ''}}</view>
+
+  <view class="sec-head"><text>与预期的差距</text></view>
+  <view class="group"><view class="row">{{vm.gap}}</view></view>
+
+  <view class="sec-head"><text>已取得的成果</text></view>
+  <view class="group">
+    <view class="row sub" wx:if="{{!vm.achievements.length}}">这段时间还没有完成的任务。</view>
+    <view class="row" wx:for="{{vm.achievements}}" wx:key="*this">{{item}}</view>
+  </view>
+
+  <block wx:if="{{vm.obstacles.length}}">
+    <view class="sec-head"><text>主要障碍</text></view>
+    <view class="group"><view class="row" wx:for="{{vm.obstacles}}" wx:key="*this">{{item}}</view></view>
+  </block>
+
+  <block wx:if="{{vm.suggestions.length}}">
+    <view class="sec-head"><text>下一阶段建议</text></view>
+    <view class="group"><view class="row" wx:for="{{vm.suggestions}}" wx:key="*this">{{item}}</view></view>
+  </block>
+
+  <block wx:if="{{vm.quotes.length}}">
+    <view class="sec-head"><text>这段时间你在复盘里说</text></view>
+    <view class="group">
+      <view class="row top" wx:for="{{vm.quotes}}" wx:key="text"><view class="grow stack"><view>“{{item.text}}”</view><view class="caption">{{item.date}}</view></view></view>
+    </view>
+  </block>
+</view>

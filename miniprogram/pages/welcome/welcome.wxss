@@ -1,0 +1,2 @@
+.logo { width: 96rpx; height: 96rpx; border-radius: 24rpx; background: var(--green); display: flex; align-items: center; justify-content: center; }
+.logo image { width: 72rpx; height: 54rpx; }

@@ -73,8 +73,9 @@ function checklistText(o: ReviewOpening): string {
 
 // ---------------- 对话中创建目标与习惯 ----------------
 
-const CREATE_VERB = /(?:新建|创建|建立|添加|新增|设定|制定|养成|培养|(?:帮我|我想|我要|再|先)?(?:建|加|定|设|立)(?:个|一个|一项|一条)?)/;
+const CREATE_VERB = /(?:新建|创建|建立|添加|新增|新加|设定|制定|养成|培养|(?:帮我|我想|我要|再|先)?(?:建|加|定|设|立)(?:个|一个|一项|一条)?)/;
 const CREATE_INTENT = new RegExp(`${CREATE_VERB.source}[^。！？\\n]{0,40}(?:习惯|目标|计划|flag)|(?:习惯|目标)[^，。！？\\n]{0,10}(?:新建|创建|建立|添加|设定)`, 'i');
+const META_QUESTION = /(?:怎么|如何|为什么|为啥|凭什么|刚刚|刚才|之前|是不是|有没有|能不能|可以吗).{0,16}(?:建|创建|添加|新增|新加|设定|拆|生成)|(?:建|创建|拆)的[吗呢呀？?]*$/;
 const ASK_FOLLOWUP = /(?:什么具体的?习惯|什么具体的?目标|想达成什么|什么时候前?完成|计划用多久|打算定在|几点起床|几点入睡|几点睡|每次坚持多久|抽出几个?小时|准备几周|准备几个月)/;
 
 interface CreationFlow {
@@ -102,7 +103,7 @@ function activeCreationFlow(messages: ChatMessage[]): CreationFlow {
       continue;
     }
     userMessages.unshift(m.content);
-    if (CREATE_INTENT.test(m.content)) {
+    if (CREATE_INTENT.test(m.content) && !META_QUESTION.test(m.content)) {
       foundIntent = true;
       if (!kind) kind = /习惯/.test(m.content) && !/目标/.test(m.content) ? 'habit' : 'goal';
       const prevAssistant = i > 0 ? messages[i - 1] : undefined;
@@ -130,11 +131,12 @@ function cleanHabitTitle(raw: string): string {
 function cleanGoalTitle(raw: string): string {
   return raw
     .trim()
-    .replace(/^(?:请|麻烦)?(?:帮我|替我|给我|我想|我要|准备|打算)?(?:新建|创建|建立|添加|新增|设定|制定|建|加|定|设|立)(?:一个|一项|一条|个)?(?:新)?(?:目标|计划|flag)[：:，,\s]*/gi, '')
-    .replace(/^(?:请|麻烦)?(?:帮我|替我|给我|我想|我要|准备|打算)(?:新建|创建|建立|添加|新增|设定|制定|建|加|定|设|立)(?:一个|一项|一条|个)?/g, '')
-    .replace(/^(?:新建|创建|添加|新增|(?:建|加|定|设|立)(?:一个|一项|一条|个))/g, '')
+    .replace(/^(?:嗯+|呃+|额+|哎+|那个|对了|就是|然后|那|好吧|行吧)[，,、\s]*/g, '')
+    .replace(/^(?:请|麻烦)?(?:帮我|替我|给我|我想|我要|准备|打算)?(?:新建|创建|建立|添加|新增|新加|设定|制定|建|加|定|设|立)(?:一个|一项|一条|个)?(?:新)?(?:目标|计划|flag)(?:就是|是|为)?[：:，,\s]*/gi, '')
+    .replace(/^(?:请|麻烦)?(?:帮我|替我|给我|我想|我要|准备|打算)(?:新建|创建|建立|添加|新增|新加|设定|制定|建|加|定|设|立)(?:一个|一项|一条|个)?/g, '')
+    .replace(/^(?:新建|创建|添加|新增|新加|(?:建|加|定|设|立)(?:一个|一项|一条|个))/g, '')
     .replace(/(?:的)?(?:新)?(?:目标|计划|flag)[吧呀啦呢。！？!?.]*$/gi, '')
-    .replace(/^[：:，,\s“"「]+|[”"」\s。！？!?.]+$/g, '')
+    .replace(/^[：:，,\s“"「]+|[”"」\s。！？!?.吧呀啦呢]+$/g, '')
     .trim();
 }
 
@@ -510,7 +512,7 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
    - 建立目标（goal）：
      - 关键信息必须同时具备两项：①「具体要达成的目标内容（title）」；②「截止日期或持续周期（deadline 或 weeks，如“12周”“3个月”“年底前”“2027-01-31”）」。
      - 只要缺少其中任何一项（比如用户只说“帮我定个考雅思7分的目标”但没说多久完成/哪天考，或者只说“帮我建个目标”），都属于**缺失关键信息**，必须将 intent 设为 "ask_info"，在 reply 中询问用户缺失的完成期限或具体目标内容（可顺带问每周能投入几小时），此时绝对不要设为 create_goal。
-     - 当目标内容和完成期限都已明确（包括多轮对话补充完整后），将 intent 设为 "create_goal"，填好 goal: { title, why, deadline, weeks, deadlineType, weeklyHours }。
+     - 当目标内容和完成期限都已明确（包括多轮对话补充完整后），将 intent 设为 "create_goal"，填好 goal: { title, why, deadline, weeks, deadlineType, weeklyHours }。注意：goal.title 必须是精炼干净的目标名称（例如「年底前完成跳槽」「雅思 7 分」），不要照抄用户整句口语；如果用户只是在聊/追问之前已建目标是怎么建的，属于普通对话（intent 设为 "chat"），不要新建目标。
 3. 支持在聊天中直接打卡今日清单里的习惯和任务：
    - 用户明确说某个习惯/任务今天做到了、完成了、没做到，或者直接让你“帮我打卡”“都做到了”时，将 intent 设为 "log"，在 habitLogs / taskLogs 里填上对应条目方括号里的 id 和 done（true 做到 / false 没做到）；起床、睡觉类习惯如果说了具体时间，填到 value（如 "09:20"）。任务没做时可填 reason（no_time / too_hard / unwilling / unexpected / other）。
    - 只填用户这句话里明确说到的条目；用户说“都/全部/两个都”时才填清单里全部对应条目。不确定是哪一项时不要填，改用 "chat" 问一句。
@@ -602,9 +604,6 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
     }
     if (llm.intent === 'ask_info' && llm.reply) {
       return llm.reply.replace(/已经帮你|已为你/g, '我可以帮你');
-    }
-    if (flow.active) {
-      return ruleHandleCreation(flow, date);
     }
     if (llm.reply) return llm.reply;
   }

@@ -130,7 +130,7 @@ final class Store: ObservableObject {
     @Published var demo = false
     @Published var error: String?
     /// 访客和注册用户都有会话，只有后者可跨设备登录。
-    @Published private(set) var token: String? = TokenStore.read()
+    @Published private(set) var token: String?
     @Published var account: AccountInfo?
 
     var api: APIClient { APIClient(baseURL: serverURL, token: token) }
@@ -202,11 +202,21 @@ final class Store: ObservableObject {
         }
     }
 
+    /// 仅在冷启动时恢复会话，避免阻塞首帧或在退出时重新读取旧令牌。
+    func start() async {
+        if token == nil {
+            let stored = await Task.detached(priority: .userInitiated) { TokenStore.read() }.value
+            if token == nil { token = stored }
+        }
+        await boot()
+    }
+
     /// 没有登录 token 时先拿一个设备匿名账户，保证每台设备的数据互不可见
     private func ensureToken() async throws {
         guard token == nil else { return }
+        let deviceID = await Task.detached(priority: .userInitiated) { TokenStore.deviceId() }.value
         struct R: Decodable { var token: String }
-        let r: R = try await api.request("/auth/anonymous", method: "POST", body: ["deviceId": TokenStore.deviceId()])
+        let r: R = try await api.request("/auth/anonymous", method: "POST", body: ["deviceId": deviceID])
         if token == nil { setToken(r.token) }
     }
 

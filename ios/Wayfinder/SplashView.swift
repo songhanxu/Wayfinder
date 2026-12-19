@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 开屏：和 App 图标同一套图形——微信绿底上，一条白色路线自己画出来，终点落下一个点，再出现“路书”。
-/// 系统启动屏是同色的纯绿（Info.plist → UILaunchScreen），所以从启动屏到这里不会闪白。
+/// 系统启动屏与动画首帧共用路线底图，避免冷启动时只显示背景色。
 struct SplashView: View {
     /// 数据还没加载完时，终点会轻轻呼吸，表示还在准备
     var waiting: Bool
@@ -15,24 +15,28 @@ struct SplashView: View {
 
     var body: some View {
         ZStack {
-            Color("LaunchBackground").ignoresSafeArea()
-            VStack(spacing: 28) {
-                RouteMark(drawn: drawn, dotScale: dotIn ? (breathe ? 1.12 : 1) : 0, ripple: ripple)
-                    .frame(width: 132, height: 96)
-                VStack(spacing: 6) {
-                    Text("路书")
-                        .font(.system(size: 30, weight: .semibold))
-                        .tracking(6)
-                    Text("把目标走到终点")
-                        .font(.subheadline)
-                        .opacity(0.85)
+            Color("LaunchBackground")
+            // 160 × 240 的居中画布。路线从 (16, 16) 开始，文字高度不影响图形位置。
+            Image("LaunchRoute")
+                .overlay(alignment: .topLeading) {
+                    RouteMark(drawn: drawn, dotScale: dotIn ? (breathe ? 1.12 : 1) : 0, ripple: ripple)
+                        .frame(width: 132, height: 96)
+                        .offset(x: 16, y: 16)
                 }
-                .foregroundStyle(.white)
-                .opacity(textIn ? 1 : 0)
-                .offset(y: textIn ? 0 : 8)
+            VStack(spacing: 6) {
+                Text("路书")
+                    .font(.system(size: 30, weight: .semibold))
+                    .tracking(6)
+                Text("把目标走到终点")
+                    .font(.subheadline)
+                    .opacity(0.85)
             }
-            .offset(y: -24)
+            .foregroundStyle(.white)
+            .opacity(textIn ? 1 : 0)
+            .offset(y: textIn ? 0 : 8)
+            .alignmentGuide(VerticalAlignment.center) { _ in -20 }
         }
+        .ignoresSafeArea()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("路书，把目标走到终点")
         .onAppear(perform: play)

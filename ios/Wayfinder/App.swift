@@ -72,7 +72,7 @@ struct RootView: View {
             }
         }
         .environmentObject(router)
-        .task { await store.boot() }
+        .task { await store.start() }
         .task {
             try? await Task.sleep(for: .milliseconds(reduceMotion ? 400 : 1150))
             splashPlayed = true

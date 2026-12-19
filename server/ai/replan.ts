@@ -181,8 +181,6 @@ export function undoPlan(): string[] | null {
   return u.summary;
 }
 
-export const UNDO_INTENT = /^(?:不对|不要了|算了)?[，,\s]*(?:撤销|撤回|改回去|改回来|恢复原来|还原|恢复一下|帮我撤销|刚才的不要了)/;
-
 // ---------------- 无大模型时的规则兜底 ----------------
 
 const PLAN_VERB = /(挪|推|延|顺延|往后|改到|换到|放到|移到|调到|提前|不做了|删掉|去掉|移出|拿掉|取消|简化|减量|太难|拆)/;
@@ -244,9 +242,4 @@ export function rulePlanOps(text: string, date: string): PlanOp[] {
     return todayTasks.map((t) => ({ op: 'move', taskId: t.id, due: target }));
   }
   return [];
-}
-
-/** 看起来想改计划，但规则没法确定怎么改 */
-export function looksLikeReplan(text: string): boolean {
-  return PLAN_VERB.test(text) && /(任务|计划|安排|这周|下周|明天|挪|推|拆|简化|太难)/.test(text);
 }

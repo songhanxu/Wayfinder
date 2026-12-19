@@ -201,15 +201,18 @@ test('mini program: page dependencies, guest and production server selection',as
 });
 
 test('daily review keeps life stories and questions separate from check-ins', async t => {
-  let result;
-  const model = createServer((req,res) => {
+  let result, prompt;
+  const model = createServer(async (req,res) => {
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    prompt = JSON.parse(body).messages[0].content;
     res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(result)}}]}));
   });
   model.listen(0,'127.0.0.1');
   await once(model,'listening');
   t.after(()=>model.close());
   const {api,guest} = await start(t, {NODE_ENV:'development',AUTH_REQUIRED:'1',LLM_API_KEY:'mock',LLM_PROVIDER:'Test',
-    LLM_BASE_URL:'http://127.0.0.1:'+model.address().port, LLM_MODEL:'test-model', AI_GUEST_DAILY:'10'});
+    LLM_BASE_URL:'http://127.0.0.1:'+model.address().port, LLM_MODEL:'test-model', AI_GUEST_DAILY:'60'});
   const {token,version} = await guest();
   const habit = await api('habits',token,{title:'每天看微信读书'});
   const date = '2026-12-19';
@@ -222,6 +225,31 @@ test('daily review keeps life stories and questions separate from check-ins', as
   assert.match((await ask(story)).reply,/这本书/);
   await api('account/ai',token,{enabled:true,version,provider:'Test'});
   assert.match((await ask('你用的什么模型啊')).reply,/test-model/);
+  // 即使模型主动返回操作，普通聊天也不能触发写入。
+  for (const [intent,content] of [
+    ['log','今天微信读书看了四个小时'],
+    ['log','今天的任务都做完了'],
+    ['log','昨天朋友帮我打卡'],
+    ['log','我说的是“帮我打卡”，不是让你操作'],
+    ['update_habit','我觉得这个习惯有点难'],
+    ['create_habit','我想养成每天运动的习惯'],
+    ['create_goal','帮我分析一下怎么制定目标'],
+    ['create_goal','建立目标很难'],
+    ['update_goal','目标截止日期是几号？'],
+    ['replan','这周任务太难了'],
+    ['replan','明天的计划往后推两天会怎么样？'],
+    ['replan','提前完成任务很开心'],
+    ['replan','不要帮我把今天的任务挪到明天'],
+    ['replan','撤销会影响哪些任务？'],
+  ]) {
+    result = {intent,reply:'我们聊聊吧。',habit:{title:'误改',target:'误改'},habitLogs:[{id:habit.id,done:true}]};
+    assert.deepEqual(await ask(content),{reply:result.reply},content);
+    assert.doesNotMatch(prompt,/planOps|habitLogs|create_goal/,content);
+  }
+  result = {intent:'update_habit',reply:'已经修改',habit:{title:'误改',target:'误改'}};
+  assert.equal((await ask('帮我给微信读书打卡')).created,undefined);
+  assert.match(prompt,/planOps/);
+  assert.equal((await api('state',token)).state.habits[0].title,habit.title);
   result = {intent:'create_goal',goal:{title:'旧目标',weeks:5},reply:'已经创建'};
   assert.equal((await ask('今天挺开心')).created,undefined);
   result = {intent:'chat',reply:'你好！',habitLogs:[{id:habit.id,done:true}]};
@@ -237,8 +265,10 @@ test('daily review keeps life stories and questions separate from check-ins', as
   assert.match((await ask('只想记录一下今天，不用帮我打卡')).reply,/经历/);
   const {state} = await api('state',token);
   assert.equal(state.habits.find(h=>h.id===habit.id).logs[0].value,'原记录');
-  result = {intent:'log',reply:'已帮你打卡'};
-  assert.match((await ask('帮我打卡')).reply,/哪个习惯/);
+  result = {intent:'log',reply:'已帮你打卡',habitLogs:[{id:habit.id,done:false}]};
+  const ambiguous = await ask('帮我打卡');
+  assert.match(ambiguous.reply,/哪个习惯/);
+  assert.equal(ambiguous.created,undefined);
   result = {intent:'log',reply:'已帮你打卡',habitLogs:[{id:habit.id,done:false}]};
   assert.equal((await ask('微信读书今天没做到，帮我打卡')).created,'1');
 });
@@ -305,6 +335,15 @@ test('review fallback never turns assistant prompts or stale topics into creatio
     assert.equal(r.created,undefined);
     assert.doesNotMatch(r.reply,/梳理目标岗位|计划在什么时候|几点睡|我记下了|明天只能/);
   }
+  const reading = await api('habits',token,{title:'每天微信读书'});
+  const old = [user('帮我建立阅读习惯'),assistant('已经帮你建好习惯。如果想定个具体触发场景或标准，随时告诉我。')];
+  for (const text of ['下班后散步真舒服','今天微信读书看了半小时','帮我记录一下今天的生活','都做完了','别帮我打卡']) {
+    assert.equal((await ask(text,old)).created,undefined,text);
+  }
+  assert.equal((await ask('帮我给微信读书打卡')).created,'1');
+  const saved = (await api('state',token)).state.habits.find(h=>h.id===reading.id);
+  assert.equal(saved.target,'');
+  assert.equal(saved.logs[0].done,true);
   const startGoal = '帮我定个考PMP的目标';
   const prompt = (await ask(startGoal)).reply;
   assert.match(prompt,/什么时候前完成/);
@@ -317,5 +356,5 @@ test('review fallback never turns assistant prompts or stale topics into creatio
   assert.equal((await ask('每天早上8点',[user(habit),assistant(time)])).created,'1');
   const {state} = await api('state',token);
   assert.deepEqual(state.goals.map(g=>g.title),['考PMP']);
-  assert.equal(state.habits.length,1);
+  assert.equal(state.habits.length,2);
 });

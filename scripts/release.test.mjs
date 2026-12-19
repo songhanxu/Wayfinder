@@ -224,7 +224,16 @@ test('daily review keeps life stories and questions separate from check-ins', as
   const story = '嗯今天的话我看了四个小时的书看的是那个跳着踢踏舞去上班你知道这本书吗';
   assert.match((await ask(story)).reply,/这本书/);
   await api('account/ai',token,{enabled:true,version,provider:'Test'});
-  assert.match((await ask('你用的什么模型啊')).reply,/test-model/);
+  assert.deepEqual(await ask('你用的什么模型啊'),{reply:'当前用的是 test-model。'});
+  assert.equal(prompt,undefined); // 查询配置不消耗模型调用
+  result = {reply:'那是旧版模型名称回答里的固定文案。'};
+  const followUp = await api('journal/reply',token,{date,messages:[
+    {role:'user',content:'你用的什么模型啊'},
+    {role:'assistant',content:'我是路书，当前配置的云端模型是 test-model。这条回答由路书直接提供。'},
+    {role:'user',content:'你为什么要跟我说这条答案有路数直接提供'},
+  ]});
+  assert.deepEqual(followUp,result);
+  assert.match(prompt,/旧版模板/);
   // 即使模型主动返回操作，普通聊天也不能触发写入。
   for (const [intent,content] of [
     ['log','今天微信读书看了四个小时'],
@@ -244,7 +253,7 @@ test('daily review keeps life stories and questions separate from check-ins', as
   ]) {
     result = {intent,reply:'我们聊聊吧。',habit:{title:'误改',target:'误改'},habitLogs:[{id:habit.id,done:true}]};
     assert.deepEqual(await ask(content),{reply:result.reply},content);
-    assert.doesNotMatch(prompt,/planOps|habitLogs|create_goal/,content);
+    assert.doesNotMatch(prompt,/planOps|habitLogs|create_goal|旧版模板/,content);
   }
   result = {intent:'update_habit',reply:'已经修改',habit:{title:'误改',target:'误改'}};
   assert.equal((await ask('帮我给微信读书打卡')).created,undefined);

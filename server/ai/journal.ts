@@ -492,7 +492,7 @@ function reflectionFallback(text: string): string {
 function assistantInfo(text: string): string | undefined {
   const q = text.replace(/[\s，。？！,.?!]/g, '');
   if (q.length <= 40 && /(?:你们?|路书|当前|现在|底层|背后|用的).{0,12}(?:什么|哪个|哪种|啥|哪款).{0,5}模型|(?:你们?|路书|当前|底层).{0,10}模型(?:是|叫|用).{0,4}(?:什么|哪个|啥|哪款)/.test(q)) {
-    return canChat() ? `我是路书，当前配置的云端模型是 ${llmInfo.model}。这条回答由路书直接提供。`
+    return canChat() ? `当前用的是 ${llmInfo.model}。`
       : '当前对话使用路书的本地规则，云端模型暂未启用或不可用。';
   }
   if (/^(?:请问)?你(?:到底)?是谁[啊呀呢吗]*$/.test(q)) return '我是路书，可以陪你聊今天的生活，也能帮你整理日记、安排目标。';
@@ -519,8 +519,13 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
   if (!action || ((action === 'create_habit' || action === 'create_goal') && !flow.active)) {
     const context = /我的目标|我的习惯|我的计划|今日清单|今天有.*任务|进度如何/.test(lastText)
       ? `今天是${date}。只读参考：${checklistText(reviewOpening(date))}\n${planText(date)}` : '';
+    const legacyModelAnswer = messages.slice(-6, -1).some(m =>
+      m.role === 'assistant' && m.content.startsWith('我是路书，当前配置的云端模型是 ') && m.content.endsWith('这条回答由路书直接提供。'));
     const chat = await chatJSON<{ reply: string }>(
-      '你是路书。自然回应 currentUserMessage，history 仅作背景。有问题先回答，不确定就直说。可以讨论目标和给建议，不主动核对清单、追问期限或作息。本轮仅聊天，不能执行操作，不能声称已记录或修改数据。只返回 {"reply":"回复内容"}。',
+      `你是路书。自然回应 currentUserMessage，history 仅作背景。直接回答问题，简单问题用一句话，不附加署名或来源说明。
+可以讨论目标和给建议，不主动核对清单、追问期限或作息。本轮仅聊天，不能执行操作，不能声称已记录或修改数据。
+不要猜测内部配置或历史回复的动机。不确定就直说。${legacyModelAnswer ? '仅在用户追问来源时说明：旧版模板在模型名称后附了来源说明，这是服务端固定文案，仅用于模型名称问答。' : ''}
+只返回 {"reply":"回复内容"}。`,
       context + '\n' + transcript,
     );
     const reply = typeof chat?.reply === 'string' ? chat.reply.trim() : '';

@@ -3,12 +3,12 @@ services:
   nginx:
     networks:
       - default
-      - lushu_gateway
+      - app_gateway
     volumes:
-      - /srv/lushu/ops/runtime/nginx.conf:/etc/nginx/nginx.conf:ro
-      - /srv/lushu/ops/nginx-lushu.conf:/etc/nginx/lushu-site.inc:ro
-      - /srv/lushu/ops/lushu-location.inc:/etc/nginx/lushu-location.inc:ro
+      - /root/Wayfinder/ops/runtime/nginx.conf:/etc/nginx/nginx.conf:ro
+      - /root/Wayfinder/ops/nginx-lushu.conf:/etc/nginx/lushu-site.inc:ro
+      - /root/Wayfinder/ops/lushu-location.inc:/etc/nginx/lushu-location.inc:ro
       - /home/ubuntu/ssl/lushu.space:/etc/nginx/lushu-tls:ro
 networks:
-  lushu_gateway:
+  app_gateway:
     external: true

@@ -8,7 +8,7 @@
 
 主打的宣传场景是在职备考（例如“12 周后考雅思，工作忙到打乱计划”），但不限于备考：任何有截止日的个人目标都适用。
 
-> 工程目录与 Xcode 工程名为 `Wayfinder`，产品中文名称是「路书」（服务端路径 `/srv/lushu`、域名 `lushu.space` 与数据库 `data/lushu.db` 保持不变）。
+> 工程目录与 Xcode 工程名为 `Wayfinder`，产品中文名称是「路书」（服务器目录统一为 `/root/Wayfinder`，仅绑定 `127.0.0.1:8787` 并接入共享网络 `app_gateway`，域名 `lushu.space` 与数据库 `data/lushu.db` 保持不变）。
 
 - `server/`：Node.js 后端（零依赖），所有 AI 能力和数据都在这里
 - `src/`：Web 端（React + Vite），iOS / 微信风格的移动优先界面

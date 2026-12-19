@@ -4,7 +4,7 @@ cd "$(dirname "$0")/.."
 [[ -f .env ]] || { echo '请先根据 .env.example 准备 .env' >&2; exit 1; }
 docker compose version >/dev/null
 if [[ ! -d data ]]; then install -d -m 700 -o 1000 -g 1000 data; fi
-docker network inspect lushu_gateway >/dev/null 2>&1 || docker network create lushu_gateway
+docker network inspect app_gateway >/dev/null 2>&1 || docker network create app_gateway
 docker compose config --quiet
 docker compose build lushu
 if [[ -s data/lushu.db ]]; then

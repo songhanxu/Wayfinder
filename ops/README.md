@@ -1,23 +1,22 @@
 # 路书部署和恢复
 
-使用 Docker Compose v2。路书独立运行在 /srv/lushu，复用 /root/WiseInvest 的 Nginx。以下服务器命令按 root 用户编写。先在预发布环境验证容器构建和挂载，再安排公网切换。
+使用 Docker Compose v2。路书（Wayfinder）独立运行在 `/root/Wayfinder`（与 `/root/WiseInvest`、`/root/StudyPal` 同级），端口仅绑定本机 `127.0.0.1:8787`，并通过共享 Docker 网络 `app_gateway` 复用 `/root/WiseInvest` 的 Nginx。以下服务器命令按 root 用户编写。先在预发布环境验证容器构建和挂载，再安排公网切换。
 
 ## 审核期间可准备的内容
 
-将路书部署包传到服务器，按以下步骤解压。更新时保留已存在的 .env、data/ 和上一版部署包。
+在服务器克隆仓库并按以下步骤启动。更新时保留已存在的 `.env`、`data/`。
 
 ```bash
-mkdir -p /srv/lushu
-cd /srv/lushu
-tar -xzf /home/ubuntu/lushu-server.tar.gz
+git clone https://github.com/songhanxu/Wayfinder.git /root/Wayfinder
+cd /root/Wayfinder
 test -f .env || install -m 600 .env.example .env
 nano .env
 bash ops/deploy.sh
 docker compose ps
-docker compose logs --tail=50 lushu
+curl -fsS http://127.0.0.1:8787/health
 ```
 
-脚本构建镜像，发现已有数据库时先在线备份，再更新路书并检查 /health。新建 data/ 时使用容器 UID 1000 和权限 700。已有目录要核对属主及读写权限。容器仅连接 lushu_gateway 网络，不发布宿主机端口。此步骤不重启慧投，不修改 DNS。systemd 文件仅供不用 Docker 的单机部署参考，勿同时启动两套后端。
+脚本构建镜像，发现已有数据库时先在线备份，再更新路书并检查 `/health`。新建 `data/` 时使用容器 UID 1000 和权限 700。容器仅监听本机 `127.0.0.1:8787` 并加入共享网络 `app_gateway`，不对外暴露端口。此步骤不重启慧投，不修改 DNS。
 
 - 填写 OPERATOR_NAME、CONTACT_EMAIL，核对隐私政策和用户协议中的实际处理方式。审核通过后将路书自己的完整备案号写入 ICP_NUMBER，重新运行部署脚本。
 - 短信需配置 TENCENT_SECRET_ID、TENCENT_SECRET_KEY、SMS_SDK_APP_ID、SMS_SIGN_NAME 和 SMS_TEMPLATE_ID。模板参数依次为验证码和有效分钟数。请用自己的号码测试。REVIEW_PHONE 和 REVIEW_CODE 默认留空，如有审核需要仅临时用于独立测试账号，审核结束后移除并重建容器。
@@ -30,7 +29,7 @@ docker compose logs --tail=50 lushu
 3. 检查配置。脚本在路书 ops/runtime 生成合并配置，调用一次性 Nginx 容器检查语法，不会替换运行中的入口。
 
 ```bash
-cd /srv/lushu
+cd /root/Wayfinder
 bash ops/gateway.sh check
 ```
 
@@ -58,13 +57,13 @@ curl -fsS https://hanxusong.asia/health
 在服务器 root 的 crontab 中添加下面一行，每日按服务器时间执行。部署脚本不自动安装定时任务。第一次手动运行并检查备份目录，后续监控日志和磁盘空间。
 
 ```cron
-20 3 * * * cd /srv/lushu && docker compose exec -T lushu bash ops/backup.sh >> /var/log/lushu-backup.log 2>&1
+20 3 * * * cd /root/Wayfinder && docker compose exec -T lushu bash ops/backup.sh >> /var/log/lushu-backup.log 2>&1
 ```
 
 备份使用 SQLite 在线快照，校验后压缩，data/backups/ 保留最近 30 份。另行设置加密异机备份及相同的保留策略。同机副本无法应对整机损坏。恢复演练使用全新目标名，脚本拒绝覆盖现有文件。
 
 ```bash
-cd /srv/lushu
+cd /root/Wayfinder
 docker compose exec -T lushu bash ops/backup.sh
 ls -lt data/backups/
 # 将文件名替换为要验证的实际备份

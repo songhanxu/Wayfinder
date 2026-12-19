@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 在现有 Nginx 后面追加路书。默认只校验，显式 apply 才重建。
 set -euo pipefail
-cd /srv/lushu
+cd "${WAYFINDER_DIR:-/root/Wayfinder}"
 wise="${WISE_DIR:-/root/WiseInvest}"
 case "${1:-check}" in check|apply) ;; *) echo '仅支持 check 或 apply' >&2; exit 1;; esac
 for domain in lushu.space api.lushu.space; do
@@ -22,7 +22,7 @@ awk '
 ' "$wise/nginx/nginx.conf" > ops/runtime/nginx.conf.new
 mv ops/runtime/nginx.conf.new ops/runtime/nginx.conf
 wise_compose() {
-  (cd "$wise" && docker compose -f docker-compose.yml -f /srv/lushu/ops/wiseinvest.override.yaml "$@")
+  (cd "$wise" && docker compose -f docker-compose.yml -f "${WAYFINDER_DIR:-/root/Wayfinder}/ops/wiseinvest.override.yaml" "$@")
 }
 docker compose exec -T lushu node -e "fetch('http://127.0.0.1:8787/health').then(r=>process.exit(r.ok?0:1))"
 wise_compose run --rm --no-deps nginx nginx -t

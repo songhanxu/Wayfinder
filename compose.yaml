@@ -1,6 +1,7 @@
 services:
   lushu:
     build: .
+    container_name: wayfinder-api
     restart: unless-stopped
     env_file: .env
     environment:
@@ -15,6 +16,8 @@ services:
       - no-new-privileges:true
     volumes:
       - ./data:/srv/lushu/data
+    ports:
+      - "127.0.0.1:8787:8787"
     networks:
       - gateway
     healthcheck:
@@ -24,5 +27,5 @@ services:
       retries: 3
 networks:
   gateway:
-    name: lushu_gateway
+    name: app_gateway
     external: true

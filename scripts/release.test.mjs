@@ -199,3 +199,41 @@ test('mini program: page dependencies, guest and production server selection',as
     assert.equal(sent,1);
   }
 });
+
+test('daily review keeps life stories and questions separate from check-ins', async t => {
+  let result;
+  const model = createServer((req,res) => {
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(result)}}]}));
+  });
+  model.listen(0,'127.0.0.1');
+  await once(model,'listening');
+  t.after(()=>model.close());
+  const {api,guest} = await start(t, {NODE_ENV:'development',AUTH_REQUIRED:'1',LLM_API_KEY:'mock',LLM_PROVIDER:'Test',
+    LLM_BASE_URL:'http://127.0.0.1:'+model.address().port, AI_GUEST_DAILY:'10'});
+  const {token,version} = await guest();
+  const habit = await api('habits',token,{title:'每天看微信读书'});
+  const date = '2026-12-19';
+  const ask = content => api('journal/reply',token,{date,messages:[
+    {role:'user',content:'今天那个梳理目标岗位也做完了'},
+    {role:'assistant',content:'已帮你记上：「梳理目标岗位并列出10个匹配岗位」完成。'},
+    {role:'user',content},
+  ]});
+  const story = '嗯今天的话我看了四个小时的书看的是那个跳着踢踏舞去上班你知道这本书吗';
+  assert.match((await ask(story)).reply,/这本书/);
+  await api('account/ai',token,{enabled:true,version,provider:'Test'});
+  result = {intent:'log',reply:'这本书讲的是巴菲特。',habitLogs:[{id:habit.id,done:true}]};
+  assert.deepEqual(await ask(story),{reply:result.reply});
+  await api('habits/'+habit.id+'/log',token,{date,done:true,value:'原记录'});
+  result = {intent:'log',reply:'已帮你打卡',habitLogs:[{id:habit.id,done:true}]};
+  assert.deepEqual(await ask('今天看了四小时的书'),{reply:'今天读的内容里，有没有哪一点让你特别想记下来？'});
+  result = {intent:'log',reply:'已帮你记上',habitLogs:[{id:habit.id,done:false}]};
+  assert.match((await ask(story)).reply,/这本书/);
+  assert.match((await ask('只想记录一下今天的生活')).reply,/经历/);
+  assert.match((await ask('只想记录一下今天，不用帮我打卡')).reply,/经历/);
+  const {state} = await api('state',token);
+  assert.equal(state.habits.find(h=>h.id===habit.id).logs[0].value,'原记录');
+  result = {intent:'log',reply:'已帮你打卡'};
+  assert.match((await ask('帮我打卡')).reply,/哪个习惯/);
+  result = {intent:'log',reply:'已帮你打卡',habitLogs:[{id:habit.id,done:false}]};
+  assert.equal((await ask('微信读书今天没做到，帮我打卡')).created,'1');
+});

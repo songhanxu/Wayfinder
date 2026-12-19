@@ -472,6 +472,27 @@ function planReply(changes: string[], lead = '好，已经帮你调整了：'): 
   return `${lead}\n${changes.map((c) => `· ${c}`).join('\n')}\n${UNDO_TIP}`;
 }
 
+// “帮我记录一下今天”是日记请求。只有清单操作不明确时才需要追问打卡对象。
+const CHECKIN_REQUEST = /打卡|勾上|标(?:成|为)完成|(?:帮我|给我)记(?:上|一下)?(?:今天的?)?(?:习惯|任务)|都做完了|都做到了|任务完成了/;
+const CHECKIN_REPLY = /打卡|勾上|标记|记上|(?:已|帮你|给你).{0,8}记下|哪个(?:习惯|任务)|哪一项/;
+
+function isReflection(text: string): boolean {
+  if (CREATE_INTENT.test(text) || looksLikeReplan(text)) return false;
+  if (/(?:不用|不需要|不想|不要|别)(?:再|帮我|给我|替我|自动)*打卡/.test(text)) return true;
+  if (CHECKIN_REQUEST.test(text)) return false;
+  if (/只(?:是)?想(?:简单)?(?:记|聊|复盘)|(?:帮我|想|简单)(?:记录|复盘)(?:一下)?今天/.test(text)) return true;
+  if (/(?:任务|习惯|清单).{0,12}(?:完成|做完|做到|搞定)|(?:完成|做完)了.{0,12}(?:任务|习惯)/.test(text)) return false;
+  return /你(?:知道|听说过?|了解|看过|读过|觉得|怎么看|认为|喜欢)|你有.{0,6}(?:看过|听过|读过)|能聊聊|有什么看法/.test(text);
+}
+
+function reflectionFallback(text: string): string {
+  if (/书|读了|阅读/.test(text)) {
+    if (/你(?:知道|听说|了解|看过|读过)/.test(text)) return '我不太确定自己了解这本书。你读到哪一段时最有感触？';
+    return '今天读的内容里，有没有哪一点让你特别想记下来？';
+  }
+  return '今天这段经历里，什么让你印象最深？';
+}
+
 export async function companionReply(messages: ChatMessage[], date = today()): Promise<string> {
   const updated = tryUpdateRecentHabit(messages);
   if (updated) return updated;
@@ -484,8 +505,19 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
     if (last.content.trim().length <= 12) return '最近半小时没有在聊天里改过计划，没有可以撤销的。打卡可以直接点上方清单里的圆圈改回来。';
   }
 
-  const flow = activeCreationFlow(messages);
+  const lastText = last?.role === 'user' ? last.content : '';
+  const transcript = messages.map((m) => `${m.role === 'user' ? '用户' : 'AI'}：${m.content}`).join('\n');
+  // 只聊生活时不提供清单和写入工具，也不让离线关键词匹配改动清单。
+  if (isReflection(lastText)) {
+    const chat = await chatJSON<{ reply: string }>(
+      '你是路书，陪用户复盘今天的生活。用一到三句话自然回应最后一条消息，有问题先回答，不确定就直说，不编造。不要核对清单、追问打卡或声称执行了操作。只返回 {"reply":"回复内容"}。',
+      transcript,
+    );
+    const reply = typeof chat?.reply === 'string' ? chat.reply.trim() : '';
+    return reply && !CHECKIN_REPLY.test(reply) ? reply : reflectionFallback(lastText);
+  }
 
+  const flow = activeCreationFlow(messages);
   const opening = reviewOpening(date);
   const userTurns = messages.filter((m) => m.role === 'user');
   const existingGoals = db().goals.filter((g) => g.status === 'active').map((g) => `[${g.id}]「${g.title}」（截止 ${g.deadline}，每周 ${g.weeklyHours}h）`).join('；') || '无';
@@ -513,6 +545,7 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
 3. 支持在聊天中直接打卡今日清单里的习惯和任务（严格区分“打卡”和“聊今天的生活”）：
    - 只有当用户说的内容**明确对应下方「今日清单」里的某一项习惯或任务**（说做到了/完成了/没做到），或者用户明确要求“帮我打卡”“都做到了”时，才将 intent 设为 "log"，并在 habitLogs / taskLogs 里填上对应条目方括号里的 id 和 done（true 做到 / false 没做到）；起床、睡觉类习惯如果说了具体时间，填到 value（如 "09:20"）。任务没做时可填 reason（no_time / too_hard / unwilling / unexpected / other）。
    - 如果用户只是分享今天做了什么、看了什么书、去了哪儿、发生了什么事、心情如何，而这件事**不在「今日清单」里**，这属于日常复盘聊天，**必须将 intent 设为 "chat"**（不要设为 "log"），顺着话题真诚回应。
+   - 清单已完成的事项，用户只是在补充细节、分享感受或提问时，按 chat 回应，不重复打卡。一般活动不代表特定习惯（如看书不等于使用微信读书）。
    - 只填用户这句话里明确说到的条目；用户说“都/全部/两个都”时才填清单里全部对应条目。不确定是哪一项时不要填，改用 "chat" 回应。
    - reply 里简短确认记下了哪些（会真实写入，不要说“已打卡”却不填 habitLogs/taskLogs），可以顺着聊一句。
    - 同一句话里如果还说了别的事，也可以一起回应；即使 intent 是别的，只要用户明确说了清单里某项做到/没做到，也照样填 habitLogs / taskLogs。
@@ -531,10 +564,9 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
 
 输出 JSON 格式：
 {"intent":"chat"|"ask_info"|"create_habit"|"update_habit"|"create_goal"|"update_goal"|"log"|"replan","reply":"给用户的回复","planOps":[],"planWhy":"","planReason":"","habitLogs":[{"id":"","done":true,"value":""}],"taskLogs":[{"id":"","done":true,"reason":""}],"habit":{"title":"","cue":"","target":""},"goal":{"id":"","title":"","why":"","deadline":"YYYY-MM-DD","weeks":12,"deadlineType":"fixed"|"flexible","weeklyHours":6}}`,
-    `今天日期：${date}\n${db().profile.permissions.useJournal ? userContext() : ''}\n已有目标：${existingGoals}\n已有习惯：${existingHabits}\n今日清单（方括号里是 id；仅在用户主动提到对应事项时参考，严禁主动追问未提及的事项）：\n${checklistText(opening)}\n当前计划（改计划时用，方括号里是 id）：\n${planText(date)}\n\n对话记录：\n${messages.map((m) => `${m.role === 'user' ? '用户' : 'AI'}：${m.content}`).join('\n')}`,
+    `今天日期：${date}\n${db().profile.permissions.useJournal ? userContext() : ''}\n已有目标：${existingGoals}\n已有习惯：${existingHabits}\n今日清单（方括号里是 id；仅在用户主动提到对应事项时参考，严禁主动追问未提及的事项）：\n${checklistText(opening)}\n当前计划（改计划时用，方括号里是 id）：\n${planText(date)}\n\n对话记录：\n${transcript}`,
   );
 
-  const lastText = messages[messages.length - 1]?.role === 'user' ? messages[messages.length - 1].content : '';
   if (llm) {
     const ops = Array.isArray(llm.planOps) ? llm.planOps : [];
     if (llm.intent === 'replan' || ops.length) {
@@ -560,13 +592,9 @@ export async function companionReply(messages: ChatMessage[], date = today()): P
       const r = ruleChatLogs(lastText, opening);
       const again = applyChatLogs(date, r.habitLogs, r.taskLogs);
       if (again.length) return `好，已经记上：${again.join('、')}。`;
-      if (llm.intent === 'log') {
-        const explicitCheckin = /(?:打卡|帮我记|勾上|标成完成|标为完成|都做完了|都做到了|任务完成了)/.test(lastText);
-        if (!explicitCheckin && llm.reply && !/已(经)?(帮你)?(打卡|记上|勾上)/.test(llm.reply)) {
-          return llm.reply;
-        }
-        return '想帮你打卡，不过没确定是哪一项，可以说说具体是哪个习惯或任务吗？也可以直接点上方清单里的圆圈。';
-      }
+      if (CHECKIN_REQUEST.test(lastText)) return '你想给哪个习惯或任务打卡？也可以直接点上方清单里的圆圈。';
+      if (llm.reply?.trim() && !CHECKIN_REPLY.test(llm.reply)) return llm.reply;
+      return reflectionFallback(lastText);
     }
     if (llm.intent === 'create_habit') {
       const rawTitle = llm.habit?.title || flow.text;

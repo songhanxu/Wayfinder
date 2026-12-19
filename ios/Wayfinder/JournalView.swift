@@ -78,16 +78,24 @@ struct ReviewView: View {
                 DraftSheet(draft: box.draft) { w in
                     draft = nil
                     wrapUp = w
-                    messages = [ChatMessage(role: "assistant", content: fallbackOpening)]
-                    Task { await loadOpening() }
+                    Task {
+                        await store.refresh()
+                        await loadOpening()
+                    }
                 }
             }
             .task { await loadOpening() }
             .onChange(of: store.today) { _, _ in
+                draft = nil
+                wrapUp = nil
+                opening = nil
                 messages = [ChatMessage(role: "assistant", content: fallbackOpening)]
                 Task { await loadOpening() }
             }
             .onChange(of: store.account?.userId) { _, _ in
+                draft = nil
+                wrapUp = nil
+                opening = nil
                 messages = [ChatMessage(role: "assistant", content: fallbackOpening)]
                 Task { await loadOpening() }
             }
@@ -96,7 +104,10 @@ struct ReviewView: View {
 
     /// 成长 → 复盘：根据今天的任务、习惯和落后情况生成开场和今日清单，并恢复当天的云端聊天记录
     private func loadOpening() async {
-        guard let o = try? await store.api.request("/review/opening?date=\(store.today)", as: ReviewOpening.self) else { return }
+        let date = store.today
+        let user = store.account?.userId
+        guard let o = try? await store.api.request("/review/opening?date=\(date)", as: ReviewOpening.self),
+              date == store.today, user == store.account?.userId else { return }
         opening = o
         if let saved = o.messages, !saved.isEmpty {
             if messages.count <= 1 { messages = saved }
@@ -216,9 +227,7 @@ struct DraftSheet: View {
     var onSaved: (ReviewWrapUp?) -> Void
     @State private var keepUpdates: Set<String> = []
     @State private var keepHabits: Set<String> = []
-    @State private var wrap: ReviewWrapUp?
     @State private var keepMem: Set<String> = []
-    @State private var savedMessage: String?
 
     var body: some View {
         NavigationStack {
@@ -298,17 +307,9 @@ struct DraftSheet: View {
                         d.moodLabel = Labels.mood[d.mood]
                         d.taskUpdates = d.taskUpdates.filter { keepUpdates.contains($0.taskId) }
                         d.habitUpdates = (d.habitUpdates ?? []).filter { keepHabits.contains($0.habitId) }
-                        let r = try await store.act("/journal", body: SaveBody(draft: d, keepMemories: Array(keepMem)), as: SaveResult.self)
-                        wrap = r.wrapUp
-                        savedMessage = r.insights.isEmpty ? "已保存" : "已保存，路书有 \(r.insights.count) 条新发现"
+                        let r = try await store.call("/journal", body: SaveBody(draft: d, keepMemories: Array(keepMem)), as: SaveResult.self)
+                        onSaved(r.wrapUp)
                     } label: { Text("保存").bold() }
-                }
-            }
-            .alert(savedMessage ?? "", isPresented: Binding(get: { savedMessage != nil }, set: { _ in })) {
-                Button("好") {
-                    savedMessage = nil
-                    dismiss()
-                    onSaved(wrap)
                 }
             }
             .onAppear {
@@ -338,8 +339,6 @@ struct DraftSheet: View {
     }
 
     private struct SaveResult: Decodable {
-        struct Item: Decodable { var id: String }
-        var insights: [Item]
         var wrapUp: ReviewWrapUp?
     }
 }

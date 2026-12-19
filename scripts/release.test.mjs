@@ -237,3 +237,42 @@ test('daily review keeps life stories and questions separate from check-ins', as
   result = {intent:'log',reply:'已帮你打卡',habitLogs:[{id:habit.id,done:false}]};
   assert.equal((await ask('微信读书今天没做到，帮我打卡')).created,'1');
 });
+
+test('review restores saved messages, subsequent replies and legacy chats without duplication', async t => {
+  const {api,guest} = await start(t);
+  const {token} = await guest();
+  const date = '2026-12-19';
+  const history = async () => (await api('review/opening?date='+date,token)).messages;
+  const send = async messages => {
+    const {reply} = await api('journal/reply',token,{messages,date});
+    return [...messages,{role:'assistant',content:reply}];
+  };
+  const save = async messages => {
+    const draft = await api('journal/extract',token,{messages,date});
+    assert.deepEqual(draft.messages,messages);
+    await api('journal',token,draft);
+  };
+  const first = await send([{role:'assistant',content:'今天怎么样？'},{role:'user',content:'今天读了一本书'}]);
+  await save(first);
+  assert.deepEqual(await history(),first);
+  const legacy = await send([{role:'assistant',content:'重新开场'},{role:'user',content:'我消息记录怎么没了'}]);
+  const restored = [...first,...legacy.slice(1)];
+  assert.deepEqual(await history(),restored);
+  const next = await send([...restored,{role:'user',content:'晚上还去散步了'}]);
+  assert.deepEqual(await history(),next);
+  await save(restored); // 整理期间又有新消息
+  assert.deepEqual(await history(),next);
+  await save(next);
+  assert.deepEqual(await history(),next);
+  assert.equal((await api('review/opening?date=2026-12-20',token)).messages,undefined);
+  assert.equal((await api('review/opening?date='+date,(await guest()).token)).messages,undefined);
+  const long = await send([...next,...Array.from({length:42},(_,i)=>({role:i%2?'assistant':'user',content:'消息'+i})),
+    {role:'user',content:'今天很开心'}]);
+  await save(long);
+  assert.deepEqual(await history(),long);
+  const full = await send([...long,...Array.from({length:40},(_,i)=>({role:i%2?'assistant':'user',content:'继续'+i})),
+    {role:'user',content:'最后一条'}]);
+  assert.deepEqual(await history(),full.slice(-80));
+  await save(full.slice(-80));
+  assert.deepEqual(await history(),full.slice(-80));
+});

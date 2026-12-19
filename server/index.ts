@@ -7,7 +7,7 @@ import { readFileSync, existsSync, statSync } from 'node:fs';
 import { resolve, extname, join } from 'node:path';
 import type { ChatMessage, Habit, JournalEntry, MemoryItem, Profile, SimInput } from '../src/lib/types.ts';
 import { addDays, diffDays, today, weekStart } from '../src/lib/date.ts';
-import { clearChatDraft, currentUserId, db, emptyState, enterDemo, exitDemo, getChatDraft, isDemo, now, replace, save, saveChatDraft, uid, withUser } from './db.ts';
+import { REVIEW_HISTORY_LIMIT, clearChatDraft, currentUserId, db, emptyState, enterDemo, exitDemo, getChatDraft, isDemo, now, replace, save, saveChatDraft, uid, withUser } from './db.ts';
 import { PRIVACY_VERSION, acceptPrivacy, addIdentity, bootstrapPasswordAccount, createSession, createUser, defaultUserId, deleteUser, findOrCreateByIdentity, findUserByDevice, findUserByIdentity, getUser, issueCode, loginWithPassword, makeRegistered, normalizeIdentifier, listActiveUserIds, listIdentities, purgeExpired, resolveSession, revokeAllSessions, revokeSession, verifyCode } from './store/accounts.ts';
 import { sendLoginCode, smsConfigured } from './sms.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -77,8 +77,8 @@ async function readBody(req: IncomingMessage): Promise<any> {
 }
 
 const str = (v: unknown, max = 2000) => (typeof v === 'string' ? v.slice(0, max) : '');
-const messagesOf = (v: unknown): ChatMessage[] =>
-  Array.isArray(v) ? v.filter((m) => m && (m.role === 'user' || m.role === 'assistant')).map((m) => ({ role: m.role, content: str(m.content, 4000), at: m.at })).slice(-40) : [];
+const messagesOf = (v: unknown, limit = 40): ChatMessage[] =>
+  Array.isArray(v) ? v.filter((m) => m && (m.role === 'user' || m.role === 'assistant')).map((m) => ({ role: m.role, content: str(m.content, 4000), at: m.at })).slice(-limit) : [];
 const isDate = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 function goalOf(id: string) {
@@ -428,10 +428,25 @@ route('POST', '/api/goals/:id/report', async ({ params }) => {
 
 // ---------- 生活记录 ----------
 
+// 找出日记之后新增的消息。旧版保存后会从新开场白继续聊，新版则会带上原对话。
+function unsavedMessages(saved: ChatMessage[], draft: ChatMessage[]): ChatMessage[] {
+  if (!saved.length || !draft.length) return draft;
+  const same = (a: ChatMessage, b: ChatMessage) => a.role === b.role && a.content === b.content;
+  if (draft.length <= saved.length && draft.every((m, i) => same(m, saved[i]))) return [];
+  // 满窗口的第一条可能是正常回复，不能当作开场白去掉。
+  const start = draft.length < REVIEW_HISTORY_LIMIT && draft[0].role === 'assistant' ? 1 : 0;
+  const tail = draft.slice(start);
+  for (let n = Math.min(saved.length, tail.length); n > 0; n--) {
+    if (tail.slice(0, n).every((m, i) => same(m, saved[saved.length - n + i]))) return tail.slice(n);
+  }
+  return tail;
+}
+
 route('GET', '/api/review/opening', ({ query }) => {
   const d = isDate(query.get('date')) ? query.get('date')! : today();
-  const messages = getChatDraft(d);
-  return { ...reviewOpening(d), ...(messages ? { messages } : {}) };
+  const saved = db().journals.find(j => j.date === d)?.messages ?? [];
+  const messages = [...saved, ...unsavedMessages(saved, getChatDraft(d) ?? [])].slice(-REVIEW_HISTORY_LIMIT);
+  return { ...reviewOpening(d), ...(messages.length ? { messages } : {}) };
 });
 
 route('GET', '/api/patterns', () => findPatterns());
@@ -459,18 +474,18 @@ route('POST', '/api/goals/:id/tasks/:tid/reason', ({ params, body }) => {
 route('POST', '/api/journal/reply', async ({ body }) => {
   const s = db();
   const date = isDate(body.date) ? body.date : today();
-  const incoming = messagesOf(body.messages);
+  const incoming = messagesOf(body.messages, REVIEW_HISTORY_LIMIT);
   // 聊天里可能新建了目标/习惯，或者直接打了卡：有变化时告诉客户端刷新
   const snapshot = () => JSON.stringify([s.goals.map((g) => [g.id, g.title, g.why, g.deadline, g.weeklyHours, g.tasks.map((t) => [t.status, t.reason, t.due, t.title, t.rescheduled, t.estimateHours])]), s.habits.map((h) => [h.id, h.title, h.cue, h.target, h.logs.length, h.logs.at(-1)])]);
   const snap = snapshot();
-  const reply = await companionReply(incoming, date);
+  const reply = await companionReply(incoming.slice(-40), date);
   saveChatDraft(date, [...incoming, { role: 'assistant', content: reply }]);
   const nextSnap = snapshot();
   return { reply, ...(snap !== nextSnap ? { created: '1' } : {}) };
 });
 
 route('POST', '/api/journal/extract', async ({ body }) => {
-  const messages = messagesOf(body.messages);
+  const messages = messagesOf(body.messages, REVIEW_HISTORY_LIMIT);
   if (!messages.some((m) => m.role === 'user')) throw new HttpError(400, '还没有聊天内容');
   return extractJournal(messages, isDate(body.date) ? body.date : today());
 });
@@ -482,7 +497,7 @@ route('POST', '/api/journal', ({ body }) => {
   const entry: JournalEntry = {
     id: newJournalId(),
     date: e.date,
-    messages: messagesOf(e.messages),
+    messages: messagesOf(e.messages, REVIEW_HISTORY_LIMIT),
     summary: str(e.summary, 1000),
     events: (e.events || []).map((x) => str(x, 300)).slice(0, 10),
     mood: Math.min(5, Math.max(1, Number(e.mood) || 3)),
@@ -503,9 +518,11 @@ route('POST', '/api/journal', ({ body }) => {
   s.journals.unshift(entry);
   s.journals.sort((a, b) => b.date.localeCompare(a.date));
   applyJournal(entry);
-  clearChatDraft(entry.date);
+  // 只有已归档的草稿才可移除，保留整理过程中新增的消息。
+  const draft = getChatDraft(entry.date);
   const fresh = scan();
   save();
+  if (draft && !unsavedMessages(entry.messages, draft).length) clearChatDraft(entry.date);
   return { entry, insights: fresh, wrapUp: reviewWrapUp(entry.date) };
 });
 

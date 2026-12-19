@@ -101,9 +101,11 @@ export function getChatDraft(day: string): { role: 'user' | 'assistant'; content
   }
 }
 
-/** 保存某天的云端复盘聊天记录（保留最近 80 条） */
+export const REVIEW_HISTORY_LIMIT = 80;
+
+/** 保存某天的云端复盘聊天记录 */
 export function saveChatDraft(day: string, messages: { role: 'user' | 'assistant'; content: string }[]) {
-  const trimmed = messages.slice(-80);
+  const trimmed = messages.slice(-REVIEW_HISTORY_LIMIT);
   sql().prepare(
     'INSERT INTO chat_drafts (space_id, day, messages, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(space_id, day) DO UPDATE SET messages = excluded.messages, updated_at = excluded.updated_at',
   ).run(ctx().space.spaceId, day, JSON.stringify(trimmed), new Date().toISOString());

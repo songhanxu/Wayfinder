@@ -120,7 +120,7 @@ struct Bullets: View {
             ForEach(items, id: \.self) { s in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Circle().fill(.secondary).frame(width: 4, height: 4).offset(y: -3)
-                    Text(s).fixedSize(horizontal: false, vertical: true)
+                    ReviewMarkdown.inline(s).fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

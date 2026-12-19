@@ -106,7 +106,7 @@ struct NewGoalSheet: View {
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(x.title).foregroundStyle(.primary)
-                                        Text(x.reason).font(.footnote).foregroundStyle(.secondary)
+                                        ReviewMarkdown.inline(x.reason).font(.footnote).foregroundStyle(.secondary)
                                     }
                                     Spacer()
                                     if title == x.title { Image(systemName: "checkmark").foregroundStyle(Color.wechat) }
@@ -205,7 +205,7 @@ struct GoalDetailView: View {
                     HStack(spacing: 14) {
                         ScoreRing(score: g.feasibility.score)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(g.feasibility.verdict).font(.headline)
+                            ReviewMarkdown.inline(g.feasibility.verdict).font(.headline)
                             Text("基于你的背景、可投入时间和同类目标的经验估算").font(.footnote).foregroundStyle(.secondary)
                         }
                     }
@@ -241,7 +241,7 @@ struct GoalDetailView: View {
                                     Spacer()
                                     Text("\(DateUtil.label(String(a.createdAt.prefix(10)))) · \(a.status == "accepted" ? "已采纳" : "未采纳")").font(.caption).foregroundStyle(.secondary)
                                 }
-                                Text(a.proposal.summary)
+                                ReviewMarkdown.inline(a.proposal.summary)
                             }
                         }
                     }
@@ -252,7 +252,7 @@ struct GoalDetailView: View {
                         Button { report = r } label: {
                             VStack(alignment: .leading) {
                                 Text("\(DateUtil.label(r.from)) – \(DateUtil.label(r.to))").foregroundStyle(.primary)
-                                Text("完成率 \(Int(r.completionRate * 100))% · \(r.gap)").font(.footnote).foregroundStyle(.secondary)
+                                ReviewMarkdown.inline("完成率 \(Int(r.completionRate * 100))% · \(r.gap)").font(.footnote).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -312,14 +312,14 @@ struct AdjustmentSection: View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
                 Tag(text: "主要原因：\(Labels.cause[adj.diagnosis.cause] ?? "")", color: .amber)
-                Text(adj.diagnosis.explanation)
+                ReviewMarkdown(adj.diagnosis.explanation)
                 DisclosureGroup("依据", isExpanded: $showEvidence) {
                     Bullets(items: adj.diagnosis.evidence).font(.footnote).foregroundStyle(.secondary).padding(.top, 4)
                 }
                 .font(.footnote).tint(.wechatLink)
             }
             VStack(alignment: .leading, spacing: 8) {
-                Text(adj.proposal.summary).font(.headline)
+                ReviewMarkdown(adj.proposal.summary).font(.headline)
                 Bullets(items: adj.proposal.changes).font(.subheadline)
                 if !adj.proposal.addTasks.isEmpty {
                     Text("将重新安排 \(adj.proposal.addTasks.count) 项任务").font(.footnote).foregroundStyle(.secondary)
@@ -389,13 +389,13 @@ struct ReportSheet: View {
                     }
                     LabeledContent("此时应完成", value: "\(Int(report.expectedRate * 100))%")
                 } footer: { Text("\(goalTitle) · \(DateUtil.label(report.from)) – \(DateUtil.label(report.to))") }
-                Section("与预期的差距") { Text(report.gap) }
+                Section("与预期的差距") { ReviewMarkdown(report.gap) }
                 Section("已取得的成果") {
                     if report.achievements.isEmpty { Text("这段时间还没有完成的任务。").foregroundStyle(.secondary) }
-                    ForEach(report.achievements, id: \.self) { Text($0) }
+                    ForEach(report.achievements, id: \.self) { ReviewMarkdown($0) }
                 }
-                Section("主要障碍") { ForEach(report.obstacles, id: \.self) { Text($0) } }
-                Section("下一阶段建议") { ForEach(report.suggestions, id: \.self) { Text($0) } }
+                Section("主要障碍") { ForEach(report.obstacles, id: \.self) { ReviewMarkdown($0) } }
+                Section("下一阶段建议") { ForEach(report.suggestions, id: \.self) { ReviewMarkdown($0) } }
                 if let qs = report.quotes, !qs.isEmpty {
                     Section("这段时间你在复盘里说") {
                         ForEach(qs, id: \.self) { q in

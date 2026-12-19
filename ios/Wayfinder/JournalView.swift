@@ -28,7 +28,7 @@ struct ReviewView: View {
                         if let w = wrapUp {
                             VStack(alignment: .leading, spacing: 8) {
                                 Label("今天的小结", systemImage: "sparkles").font(.caption).foregroundStyle(.secondary)
-                                Text(w.text)
+                                ReviewMarkdown(w.text)
                                 if let l = w.lighten {
                                     HStack {
                                         AsyncButton {
@@ -202,7 +202,13 @@ struct Bubble: View {
         let mine = message.role == "user"
         HStack(alignment: .top, spacing: 8) {
             if mine { Spacer(minLength: 48) } else { avatar(mine) }
-            Text(message.content)
+            Group {
+                if mine {
+                    Text(verbatim: message.content)
+                } else {
+                    ReviewMarkdown(message.content)
+                }
+            }
                 .padding(.horizontal, 12).padding(.vertical, 9)
                 .background(mine ? Color.bubbleGreen : Color.chatCard, in: RoundedRectangle(cornerRadius: 6))
                 .foregroundStyle(mine ? Color.black : Color.primary)
@@ -287,7 +293,7 @@ struct DraftSheet: View {
                     }
                 }
                 if !draft.events.isEmpty {
-                    Section("今天的事件") { ForEach(draft.events, id: \.self) { Text($0) } }
+                    Section("今天的事件") { ForEach(draft.events, id: \.self) { ReviewMarkdown.inline($0) } }
                 }
                 if !draft.memoryCandidates.isEmpty {
                     Section {
@@ -423,7 +429,7 @@ struct JournalView: View {
                                 Circle().fill(Labels.moodColor[j.mood]).frame(width: 8, height: 8)
                                 Text("\(Labels.mood[j.mood]) · 压力 \(j.stress)/5\(j.sleep?.bedtime.map { " · \($0) 入睡" } ?? "")").font(.caption).foregroundStyle(.secondary)
                             }
-                            Text(j.summary).lineLimit(3)
+                            ReviewMarkdown.inline(j.summary).lineLimit(3)
                             if let p = dayProgress(j.date) { Text(p).font(.caption).foregroundStyle(.secondary) }
                             if !j.tags.isEmpty {
                                 HStack(spacing: 4) { ForEach(j.tags, id: \.self) { Tag(text: $0, color: $0 == "晚睡" ? .alertRed : $0 == "目标进展" ? .wechatInk : .secondary) } }
@@ -446,13 +452,13 @@ struct EntryView: View {
     var entry: JournalEntry
     var body: some View {
         List {
-            Section { Text(entry.summary) }
+            Section { ReviewMarkdown(entry.summary) }
             Section {
                 LabeledContent("心情", value: Labels.mood[entry.mood])
                 LabeledContent("压力", value: "\(entry.stress)/5" + (entry.stressSources.isEmpty ? "" : " · " + entry.stressSources.joined(separator: "、")))
                 if let b = entry.sleep?.bedtime { LabeledContent("入睡", value: b) }
             }
-            if !entry.events.isEmpty { Section("事件") { ForEach(entry.events, id: \.self) { Text($0) } } }
+            if !entry.events.isEmpty { Section("事件") { ForEach(entry.events, id: \.self) { ReviewMarkdown($0) } } }
             if !entry.taskUpdates.isEmpty {
                 Section("同步的目标进展") {
                     ForEach(entry.taskUpdates, id: \.taskId) { u in
@@ -489,15 +495,15 @@ struct PatternSections: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Label("从记录中发现", systemImage: "sparkles").font(.caption).foregroundStyle(.secondary)
                             Text(p.title).font(.headline)
-                            Text(p.body).font(.subheadline).foregroundStyle(.secondary)
+                            ReviewMarkdown(p.body).font(.subheadline).foregroundStyle(.secondary)
                             if !p.evidence.isEmpty {
                                 DisclosureGroup("依据（\(p.evidence.count) 条）") { Bullets(items: p.evidence).font(.footnote).foregroundStyle(.secondary).padding(.top, 4) }
                                     .font(.footnote).tint(.wechatLink)
                             }
                             if let sg = p.suggestion {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(sg.label).font(.subheadline.bold())
-                                    Text(sg.detail).font(.footnote).foregroundStyle(.secondary)
+                                    ReviewMarkdown.inline(sg.label).font(.subheadline.bold())
+                                    ReviewMarkdown.inline(sg.detail).font(.footnote).foregroundStyle(.secondary)
                                     if let m = applied[p.id] {
                                         Label(m, systemImage: "checkmark.circle.fill").font(.footnote).foregroundStyle(Color.wechatInk)
                                     } else {

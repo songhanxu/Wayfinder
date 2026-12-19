@@ -172,7 +172,7 @@ struct SimulatorView: View {
                         ForEach(Array(d.values.enumerated()), id: \.offset) { i, v in
                             HStack {
                                 Circle().fill(Color.series[i % 4]).frame(width: 6, height: 6)
-                                Text(v.text).font(.subheadline)
+                                ReviewMarkdown.inline(v.text).font(.subheadline)
                                 Spacer()
                                 HStack(spacing: 2) { ForEach(1 ... 5, id: \.self) { n in Capsule().fill(Double(n) <= v.score ? Color.wechat : Color(.systemGray5)).frame(width: 10, height: 4) } }
                                     .accessibilityLabel("\(Int(v.score)) / 5")
@@ -245,7 +245,7 @@ struct CoachListView: View {
                                 if let last = hist.first { Text("练过 \(hist.count) 次 · 最近 \(last.evaluation.overall.formatted()) 分").font(.caption).foregroundStyle(.secondary) }
                             }
                             Text(s.title).font(.headline)
-                            Text(s.brief).font(.footnote).foregroundStyle(.secondary)
+                            ReviewMarkdown.inline(s.brief).font(.footnote).foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 2)
                     }
@@ -273,7 +273,7 @@ struct PracticeView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("情境").font(.footnote).foregroundStyle(.secondary)
-                        Text(scenario.brief)
+                        ReviewMarkdown(scenario.brief)
                         Text("对方：\(scenario.role)").font(.footnote).foregroundStyle(.secondary)
                     }
                     .padding().frame(maxWidth: .infinity, alignment: .leading)
@@ -358,7 +358,7 @@ struct EvaluationCard: View {
             Bullets(items: e.improvements).font(.subheadline)
             if let b = e.betterVersion {
                 Text("参考说法").font(.footnote).foregroundStyle(.secondary)
-                Text(b).font(.subheadline)
+                ReviewMarkdown(b).font(.subheadline)
             }
             Button("再练一次", action: onRestart).buttonStyle(.bordered)
         }

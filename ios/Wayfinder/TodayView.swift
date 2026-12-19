@@ -263,8 +263,8 @@ struct InsightRow: View {
                 Circle().fill(color).frame(width: 8, height: 8)
                 Text("主动发现 · \(DateUtil.relative(String(insight.createdAt.prefix(10)), to: store.today))").font(.caption).foregroundStyle(.secondary)
             }
-            Text(insight.title).font(.headline)
-            Text(insight.body).font(.subheadline).foregroundStyle(.secondary)
+            ReviewMarkdown.inline(insight.title).font(.headline)
+            ReviewMarkdown(insight.body).font(.subheadline).foregroundStyle(.secondary)
             if !insight.evidence.isEmpty {
                 DisclosureGroup("依据（\(insight.evidence.count) 条记录）", isExpanded: $showEvidence) {
                     Bullets(items: insight.evidence).font(.footnote).foregroundStyle(.secondary).padding(.top, 4)

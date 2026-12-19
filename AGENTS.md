@@ -1,8 +1,8 @@
-# 路书（ai-life-copilot） 项目协作规则
+# Wayfinder（路书） 项目协作规则
 
 ## Notion 项目状态同步规范（所有 Agent 必须遵守）
 
-- **目标 Notion 页面**：`个人项目总览｜WiseInvest & 路书（ai-life-copilot）`
+- **目标 Notion 页面**：`个人项目总览｜WiseInvest · Wayfinder · StudyPal`
   - **Page ID**：`43bbf05b-9fb9-81f5-bd15-dd5053714cc3`
   - **URL**：`https://app.notion.com/p/43bbf05b9fb981f5bd15dd5053714cc3?pvs=204`
 

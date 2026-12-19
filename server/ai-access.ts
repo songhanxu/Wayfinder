@@ -25,26 +25,31 @@ function usage(day: string, id: string) {
 
 export function aiStatus(id: string) {
   const user = getUser(id);
+  const isAdmin = user?.role === 'admin';
   const day = today();
   const available = Boolean(process.env.LLM_API_KEY && provider);
   const allowed = Boolean(user?.privacyAcceptedAt && sql().prepare('SELECT 1 FROM users WHERE id=? AND ai_consent=?').get(id,consent));
   const global = usage(day,'*');
-  const remaining = global.tokens >= tokenBudget ? 0 : Math.max(0, Math.min(
-    (user?.anonymous ? guest : member) - usage(day,id).calls, total - global.calls));
-  return { aiAvailable: available, aiProvider: provider, aiConsent: allowed, aiRemaining: remaining,
-    enabled: available && allowed && remaining > 0 };
+  const remaining = isAdmin
+    ? null
+    : (global.tokens >= tokenBudget ? 0 : Math.max(0, Math.min(
+      (user?.anonymous ? guest : member) - usage(day,id).calls, total - global.calls)));
+  return { aiAvailable: available, aiProvider: provider, aiConsent: allowed, aiRemaining: remaining, aiUnlimited: isAdmin,
+    enabled: available && allowed && (isAdmin || (remaining ?? 0) > 0) };
 }
 
 // 在发出请求前同步预扣次数。失败也计次，避免第三方异常时无限重试。
 export function reserveAI() {
   const id = requestUserId();
   if (!id || busy.has(id) || busy.size >= concurrency) return null;
+  const user = getUser(id);
+  const isAdmin = user?.role === 'admin';
   const day = today();
   const ok = tx(sql(), () => {
     if (!aiStatus(id).enabled) return false;
     const count = sql().prepare('INSERT INTO ai_usage(day,scope,calls) VALUES(?,?,1) ON CONFLICT(day,scope) DO UPDATE SET calls=calls+1');
     count.run(day,id);
-    count.run(day,'*');
+    if (!isAdmin) count.run(day,'*');
     return true;
   });
   if (!ok) return null;
@@ -52,7 +57,11 @@ export function reserveAI() {
   return (tokens: number) => {
     busy.delete(id);
     if (Number.isSafeInteger(tokens) && tokens > 0) {
-      sql().prepare("UPDATE ai_usage SET tokens=tokens+? WHERE day=? AND scope IN (?, '*')").run(tokens,day,id);
+      if (isAdmin) {
+        sql().prepare('UPDATE ai_usage SET tokens=tokens+? WHERE day=? AND scope=?').run(tokens,day,id);
+      } else {
+        sql().prepare("UPDATE ai_usage SET tokens=tokens+? WHERE day=? AND scope IN (?, '*')").run(tokens,day,id);
+      }
     }
   };
 }

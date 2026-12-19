@@ -458,11 +458,13 @@ struct AccountInfo: Codable {
     struct Identity: Codable, Hashable { var provider: String; var identifier: String; var verified: Bool }
     var userId: String
     var loggedIn: Bool
+    var role: String?
     var anonymous: Bool?
     var aiAvailable: Bool?
     var aiConsent: Bool?
     var aiProvider: String?
     var aiRemaining: Int?
+    var aiUnlimited: Bool?
     var privacyVersion: String?
     var privacyAccepted: Bool?
     var authRequired: Bool

@@ -138,48 +138,198 @@ struct ConnectView: View {
 
 struct WelcomeView: View {
     @EnvironmentObject var store: Store
+    @State private var step = 0
     @State private var name = ""
     @State private var occupation = ""
     @State private var weeklyHours = 6.0
     @State private var loggingIn = false
+    @FocusState private var focusedField: Field?
+
+    private enum Field { case name, occupation }
+
+    private var canStart: Bool { !name.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Image(systemName: "location.north.circle.fill").font(.system(size: 44)).foregroundStyle(Color.wechat)
-                        Text("路书").font(.subheadline).foregroundStyle(.secondary)
-                        Text("把目标走到终点").font(.title2.bold())
-                        Text("设定一个有截止日的目标，比如考一场试、跑一场比赛、完成一个作品、存一笔钱。路书会把它拆成每周做得到的计划，每天陪你说两句、对一次账；工作或生活打乱节奏时，帮你找出原因，重排一个还能完成的计划。")
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 8)
-                }
-                Section {
-                    TextField("怎么称呼你", text: $name)
-                    TextField("职业", text: $occupation)
-                    Stepper("每周可投入 \(Int(weeklyHours)) 小时", value: $weeklyHours, in: 1 ... 40)
-                } header: {
-                    Text("先简单认识一下你")
-                } footer: {
-                    Text("每周投入按工作忙的时候算，不用乐观。示例数据和你自己的数据分开保存。")
-                }
-                Section {
-                    AsyncButton {
-                        try await store.act("/profile", method: "PUT", body: ["name": .s(name), "occupation": .s(occupation), "weeklyHours": .n(weeklyHours)] as [String: JSONValue])
-                    } label: { Text("开始").frame(maxWidth: .infinity) }
-                        .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
-                    AsyncButton {
-                        try await store.act("/demo")
-                    } label: { Text("先看看示例（一位边上班边备考雅思的产品经理）").frame(maxWidth: .infinity) }
-                }
-                Section {
-                    Button { loggingIn = true } label: { Text("已有账号？手机号登录").frame(maxWidth: .infinity) }
+            Group {
+                if step == 0 {
+                    introStep
+                } else {
+                    profileStep
                 }
             }
+            .background(Color(.systemGroupedBackground).ignoresSafeArea())
             .sheet(isPresented: $loggingIn) { PhoneLoginView() }
         }
+    }
+
+    private var introStep: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                VStack(alignment: .leading, spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .fill(Color.wechat.opacity(0.14))
+                            .frame(width: 68, height: 68)
+                        Image(systemName: "location.north.circle.fill")
+                            .font(.system(size: 38))
+                            .foregroundStyle(Color.wechat)
+                    }
+                    Text("路书")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.wechatInk)
+                    Text("把目标走到终点")
+                        .font(.largeTitle.bold())
+                    Text("设定一个有截止日的目标，路书会陪你一步步把它做成。")
+                        .font(.body)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 24)
+
+                VStack(spacing: 14) {
+                    featureRow("calendar.badge.clock", .wechat, "拆成每周做得到的计划", "考证、比赛、作品或存钱，按截止日和可用时间倒推")
+                    featureRow("bubble.left.and.bubble.right.fill", Color.series[1], "每天陪你说两句、对一次账", "轻复盘记录进展，不用填繁琐的表格")
+                    featureRow("arrow.triangle.branch", .amber, "节奏打乱时，帮你重新规划", "找出落后原因，重排一个还能完成的方案")
+                }
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 24)
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 12) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.22)) { step = 1 }
+                } label: {
+                    Text("开始使用")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(Color.wechat, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+
+                HStack(spacing: 16) {
+                    AsyncButton {
+                        try await store.act("/demo")
+                    } label: {
+                        Text("先看看示例")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("·").foregroundStyle(.tertiary)
+                    Button {
+                        loggingIn = true
+                    } label: {
+                        Text("已有账号？登录")
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(Color.wechatInk)
+                    }
+                }
+                .padding(.top, 2)
+            }
+            .padding(.horizontal, 24)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
+            .background(.bar)
+        }
+    }
+
+    private var profileStep: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("先简单认识一下你")
+                        .font(.title2.bold())
+                    Text("每周投入按工作忙的时候算，不用乐观。示例数据和你自己的数据分开保存。")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.top, 8)
+
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("称呼")
+                            .frame(width: 56, alignment: .leading)
+                        TextField("怎么称呼你", text: $name)
+                            .focused($focusedField, equals: .name)
+                            .submitLabel(.next)
+                            .onSubmit { focusedField = .occupation }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+
+                    Divider().padding(.leading, 16)
+
+                    HStack {
+                        Text("职业")
+                            .frame(width: 56, alignment: .leading)
+                        TextField("选填，如程序员、产品经理", text: $occupation)
+                            .focused($focusedField, equals: .occupation)
+                            .submitLabel(.done)
+                            .onSubmit { focusedField = nil }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 14)
+
+                    Divider().padding(.leading, 16)
+
+                    Stepper("每周可投入 \(Int(weeklyHours)) 小时", value: $weeklyHours, in: 1 ... 40)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 11)
+                }
+                .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 24)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .navigationTitle("创建画像")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("返回") {
+                    focusedField = nil
+                    withAnimation(.easeInOut(duration: 0.22)) { step = 0 }
+                }
+            }
+        }
+        .safeAreaInset(edge: .bottom) {
+            VStack(spacing: 10) {
+                AsyncButton {
+                    focusedField = nil
+                    try await store.act("/profile", method: "PUT", body: ["name": .s(name.trimmingCharacters(in: .whitespaces)), "occupation": .s(occupation.trimmingCharacters(in: .whitespaces)), "weeklyHours": .n(weeklyHours)] as [String: JSONValue])
+                } label: {
+                    Text("开启我的路书")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 15)
+                        .background(canStart ? Color.wechat : Color.wechat.opacity(0.35), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                }
+                .disabled(!canStart)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 10)
+            .padding(.bottom, 14)
+            .background(.bar)
+        }
+    }
+
+    private func featureRow(_ icon: String, _ color: Color, _ title: String, _ desc: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(color)
+                .frame(width: 38, height: 38)
+                .background(color.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.subheadline.weight(.semibold))
+                Text(desc).font(.footnote).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(14)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 

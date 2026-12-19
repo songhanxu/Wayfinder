@@ -8,10 +8,12 @@ export const PRIVACY_VERSION = '2026-12-19';
 
 export type Provider = 'phone' | 'email' | 'password' | 'wechat' | 'wechat_mp' | 'apple';
 export type CodePurpose = 'login' | 'bind' | 'reset_password';
+export type UserRole = 'user' | 'admin';
 
 export interface User {
   id: string;
   status: 'active' | 'disabled' | 'deleted';
+  role: UserRole;
   activeSpace: 'main' | 'demo';
   createdAt: string;
   lastLoginAt: string | null;
@@ -51,6 +53,7 @@ function toUser(r: Record<string, unknown> | undefined): User | null {
   return {
     id: String(r.id),
     status: r.status as User['status'],
+    role: r.role === 'admin' ? 'admin' : 'user',
     activeSpace: r.active_space as User['activeSpace'],
     createdAt: String(r.created_at),
     lastLoginAt: (r.last_login_at as string) ?? null,
@@ -216,6 +219,10 @@ export function setPassword(userId: string, provider: Provider, identifier: stri
   sql().prepare('UPDATE user_identities SET secret_hash = ? WHERE user_id = ? AND provider = ? AND identifier = ?').run(hashPassword(password), userId, provider, normalizeIdentifier(provider, identifier));
 }
 
+export function setUserRole(userId: string, role: UserRole) {
+  sql().prepare('UPDATE users SET role = ?, updated_at = ? WHERE id = ?').run(role, nowIso(), userId);
+}
+
 /** 启动时按环境变量创建或同步管理员密码账号（密码仅通过 .env 传入，不写入代码库） */
 export function bootstrapPasswordAccount(rawUsername?: string, rawPassword?: string): User | null {
   const username = (rawUsername || '').trim().toLowerCase();
@@ -226,12 +233,14 @@ export function bootstrapPasswordAccount(rawUsername?: string, rawPassword?: str
     if (existing) {
       setPassword(existing.id, 'password', username, password);
       makeRegistered(existing.id);
+      setUserRole(existing.id, 'admin');
       if (!existing.privacyAcceptedAt) acceptPrivacy(existing.id, PRIVACY_VERSION);
       return getUser(existing.id)!;
     }
     const user = createUser();
     addIdentity(user.id, 'password', username, { password, verified: true });
     makeRegistered(user.id);
+    setUserRole(user.id, 'admin');
     acceptPrivacy(user.id, PRIVACY_VERSION);
     return getUser(user.id)!;
   });

@@ -3,12 +3,14 @@ import type { AppState } from './types';
 
 export interface Account {
   loggedIn: boolean;
+  role?: 'user' | 'admin';
   privacyVersion: string;
   privacyAccepted: boolean;
   aiAvailable: boolean;
   aiConsent: boolean;
   aiProvider: string;
-  aiRemaining: number;
+  aiRemaining: number | null;
+  aiUnlimited?: boolean;
   identities: {provider:string; identifier:string}[];
 }
 

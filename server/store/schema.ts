@@ -334,4 +334,16 @@ CREATE TRIGGER forget_ai_usage AFTER DELETE ON users
 BEGIN DELETE FROM ai_usage WHERE scope=OLD.id; END;
 `,
   },
+  {
+    version: 4,
+    name: 'user roles',
+    sql: `
+ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user' CHECK (role IN ('user', 'admin'));
+UPDATE users
+SET role = 'admin'
+WHERE id IN (
+  SELECT user_id FROM user_identities WHERE provider = 'password' AND lower(identifier) = 'hanxusong'
+);
+`,
+  },
 ];

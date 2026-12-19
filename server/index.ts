@@ -100,6 +100,7 @@ route('GET', '/api/account', ({ auth }) => {
   return {
   userId: currentUserId(),
   loggedIn: Boolean(auth.token) && !u.anonymous,
+  role: u.role,
   ...aiStatus(u.id),
   anonymous: u.anonymous,
   privacyVersion: PRIVACY_VERSION,

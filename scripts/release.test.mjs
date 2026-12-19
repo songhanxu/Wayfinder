@@ -23,8 +23,24 @@ async function start(t, options = {}) {
     }
     rmSync(dir, {recursive:true, force:true});
   });
-  const [line] = await once(service.stdout, 'data', {signal: AbortSignal.timeout(8000)});
-  const base = String(line).match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  const base = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('server start timeout')), 8000);
+    let out = '';
+    const onData = (chunk) => {
+      out += String(chunk);
+      const m = out.match(/http:\/\/127\.0\.0\.1:\d+/);
+      if (m) {
+        clearTimeout(timer);
+        service.stdout.off('data', onData);
+        resolve(m[0]);
+      }
+    };
+    service.stdout.on('data', onData);
+    service.once('exit', (code) => {
+      clearTimeout(timer);
+      reject(new Error(`server exited early: ${code}\n${out}`));
+    });
+  });
   async function api(path, token, body, method, status = 200) {
     const res = await fetch(base + '/api/' + path, {
       method: method || (body ? 'POST' : 'GET'),
@@ -116,7 +132,8 @@ test('cloud AI: opt-in, withdrawal, per-user and shared quotas, local fallback',
   await once(model,'listening');
   t.after(()=>model.close());
   const {api,guest} = await start(t, {NODE_ENV:'development',AUTH_REQUIRED:'1',LLM_API_KEY:'mock',LLM_PROVIDER:'Test',
-    LLM_BASE_URL:'http://127.0.0.1:'+model.address().port, AI_GUEST_DAILY:'2', AI_TOTAL_TOKENS:'45'});
+    LLM_BASE_URL:'http://127.0.0.1:'+model.address().port, AI_GUEST_DAILY:'2', AI_TOTAL_TOKENS:'45',
+    ADMIN_USERNAME:'hanxusong', ADMIN_PASSWORD:'test-admin-password'});
   const a = await guest(), b = await guest();
   const allow = (x,enabled) => api('account/ai',x.token,{enabled,version:x.version,provider:'Test'});
   const suggest = x => api('goals/suggestions',x.token);
@@ -137,6 +154,15 @@ test('cloud AI: opt-in, withdrawal, per-user and shared quotas, local fallback',
   await suggest(b);
   assert.equal(calls,3);
   assert.equal((await api('account',b.token)).aiRemaining,0);
+  const adminLogin = await api('auth/password/login', null, {username:'hanxusong', password:'test-admin-password'});
+  const adminAccount = await api('account', adminLogin.token);
+  assert.equal(adminAccount.role, 'admin');
+  assert.equal(adminAccount.aiUnlimited, true);
+  assert.equal(adminAccount.aiRemaining, null);
+  await allow({token: adminLogin.token, version: adminAccount.privacyVersion}, true);
+  await suggest({token: adminLogin.token});
+  await suggest({token: adminLogin.token});
+  assert.equal(calls, 5);
 });
 
 test('SQLite: snapshot while running, checked restore and no overwrite',async t => {

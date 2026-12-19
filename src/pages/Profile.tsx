@@ -132,7 +132,7 @@ export default function Profile({ nav }: { nav: Nav }) {
         </div>
         <div className="row wrap">
           {account?.aiAvailable && <div className="stack">
-            <p className="muted">开启后，将按需向 {account.aiProvider} 发送对话、目标、画像、习惯及获准的记忆、复盘和财务信息。今日剩余 {account.aiRemaining} 次模型调用。</p>
+            <p className="muted">开启后，将按需向 {account.aiProvider} 发送对话、目标、画像、习惯及获准的记忆、复盘和财务信息。{account.aiUnlimited || account.role === 'admin' ? '管理员账号不限模型调用次数。' : `今日剩余 ${account.aiRemaining ?? 0} 次模型调用。`}</p>
             <AsyncButton className="btn small ghost" onClick={() => act('/account/ai', {body: {
               enabled: !account.aiConsent, provider: account.aiProvider, version: account.privacyVersion,
             }})}>{account.aiConsent ? '关闭云端 AI' : '同意并开启云端 AI'}</AsyncButton>

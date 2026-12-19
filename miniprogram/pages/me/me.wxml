@@ -74,7 +74,7 @@
         <switch color="#07c160" checked="{{vm.account.aiConsent}}" bindchange="setCloud" />
       </view>
       <view class="row sub">开启后，将按需向 {{vm.account.aiProvider}} 发送对话、画像、目标、习惯及已授权的记忆、复盘和财务信息。关闭后改用规则分析。</view>
-      <view class="row" wx:if="{{vm.account.aiConsent}}">今日剩余模型调用 {{vm.account.aiRemaining}} 次</view>
+      <view class="row" wx:if="{{vm.account.aiConsent}}">今日剩余模型调用 {{vm.account.aiUnlimited ? '不限次' : vm.account.aiRemaining + ' 次'}}</view>
     </block>
     <view class="row"><view class="grow">分析方式</view><view class="value">{{vm.model}}</view></view>
     <view class="row" wx:if="{{debug}}">

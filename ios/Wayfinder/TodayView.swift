@@ -3,10 +3,12 @@ import SwiftUI
 struct TodayView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var router: Router
+    @State private var showStreakSheet = false
 
     var body: some View {
         NavigationStack {
             if let s = store.state {
+                let streak = activeStreakDays(s)
                 List {
                     if store.demo { demoBanner }
                     header(s)
@@ -32,20 +34,72 @@ struct TodayView: View {
                 .listStyle(.insetGrouped)
                 .refreshable { await store.boot() }
                 .navigationTitle("今日")
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button {
+                            showStreakSheet = true
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "flame.fill")
+                                Text("\(streak) 天")
+                            }
+                            .font(.subheadline.weight(.semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(streak > 0 ? Color.wechatInk : .secondary)
+                        }
+                        .accessibilityLabel("连续坚持 \(streak) 天")
+                    }
+                }
+                .sheet(isPresented: $showStreakSheet) {
+                    StreakSummarySheet(
+                        state: s,
+                        today: store.today,
+                        streak: streak,
+                        activeDates: activeDateSet(s),
+                        onStartReview: {
+                            showStreakSheet = false
+                            router.tab = .review
+                        }
+                    )
+                }
             }
         }
     }
 
     private func header(_ s: AppState) -> some View {
         Section {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text("\(DateUtil.label(store.today)) \(DateUtil.weekday(store.today))").font(.subheadline).foregroundStyle(.secondary)
                 Text("\(greeting())，\(s.profile.name.isEmpty ? "朋友" : s.profile.name)").font(.title2.bold())
-                if !store.llm.enabled { Tag(text: "离线模式 · 本地规则引擎").padding(.top, 4) }
+                if !store.llm.enabled { Tag(text: "离线模式 · 本地规则引擎").padding(.top, 2) }
             }
+            .padding(.top, 4)
             .listRowBackground(Color.clear)
-            .listRowInsets(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+            .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 2, trailing: 12))
         }
+    }
+
+    private func activeDateSet(_ s: AppState) -> Set<String> {
+        var dates = Set<String>()
+        for j in s.journals { dates.insert(j.date) }
+        for h in s.habits {
+            for log in h.logs where log.done { dates.insert(log.date) }
+        }
+        return dates
+    }
+
+    private func activeStreakDays(_ s: AppState) -> Int {
+        let dates = activeDateSet(s)
+        var cursor = store.today
+        if !dates.contains(cursor) {
+            cursor = DateUtil.add(cursor, days: -1)
+        }
+        var count = 0
+        while dates.contains(cursor) {
+            count += 1
+            cursor = DateUtil.add(cursor, days: -1)
+        }
+        return count
     }
 
     private func focusGoal(_ s: AppState) -> Goal? {
@@ -108,7 +162,7 @@ struct TodayView: View {
                         let left = DateUtil.diff(g.deadline, store.today)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(g.title).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
-                            Text(left > 0 ? "距离\(g.isFixed ? "考试" : "截止")还有 \(left) 天" : left == 0 ? "就是今天" : "已经过了截止日")
+                            Text(left > 0 ? "距离截止还有 \(left) 天" : left == 0 ? "就是今天" : "已经过了截止日")
                                 .font(.title3.bold()).foregroundStyle(.primary)
                         }
                     }
@@ -299,6 +353,106 @@ struct TaskRow: View {
                     try await store.act("/goals/\(task.goalId)/tasks/\(task.id)", method: "PATCH", body: ["status": "skipped"])
                 } label: { Label("跳过", systemImage: "forward") }
                     .tint(.gray)
+            }
+        }
+    }
+}
+
+private struct StreakSummarySheet: View {
+    let state: AppState
+    let today: String
+    let streak: Int
+    let activeDates: Set<String>
+    let onStartReview: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    private var recentDays: [String] {
+        (-13...0).map { DateUtil.add(today, days: $0) }
+    }
+
+    private var completedTasksCount: Int {
+        state.goals.reduce(0) { sum, g in
+            sum + g.tasks.filter { $0.status == .done }.count
+        }
+    }
+
+    private var reviewedToday: Bool {
+        state.journals.contains(where: { $0.date == today })
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    HStack(spacing: 14) {
+                        Image(systemName: "flame.fill")
+                            .font(.title2)
+                            .foregroundStyle(.white)
+                            .frame(width: 46, height: 46)
+                            .background(streak > 0 ? Color.wechat : Color.secondary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("连续坚持 \(streak) 天").font(.title3.bold())
+                            Text(streak > 0 ? "每天复盘或完成习惯打卡即可延续记录" : "完成今日复盘或打卡，点亮你的第一天")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+
+                Section("最近 14 天节奏") {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 7), spacing: 10) {
+                        ForEach(recentDays, id: \.self) { day in
+                            let done = activeDates.contains(day)
+                            let isToday = day == today
+                            VStack(spacing: 4) {
+                                RoundedRectangle(cornerRadius: 8)
+                                    .fill(done ? Color.wechat : Color.secondary.opacity(0.18))
+                                    .frame(height: 30)
+                                    .overlay {
+                                        if isToday {
+                                            RoundedRectangle(cornerRadius: 8)
+                                                .stroke(Color.wechatInk, lineWidth: 1.5)
+                                        }
+                                    }
+                                Text(String(day.suffix(2)))
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(isToday ? Color.wechatInk : .secondary)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+
+                Section("累计统计") {
+                    LabeledContent("活跃天数", value: "\(activeDates.count) 天")
+                    LabeledContent("复盘日记", value: "\(state.journals.count) 篇")
+                    LabeledContent("已完成任务", value: "\(completedTasksCount) 项")
+                }
+
+                if !reviewedToday {
+                    Section {
+                        Button {
+                            onStartReview()
+                        } label: {
+                            HStack {
+                                Spacer()
+                                Label("去完成今日复盘", systemImage: "mic.fill").bold()
+                                Spacer()
+                            }
+                        }
+                        .listRowBackground(Color.wechat)
+                        .foregroundStyle(.white)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("坚持记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
             }
         }
     }

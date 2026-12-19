@@ -216,6 +216,27 @@ export function setPassword(userId: string, provider: Provider, identifier: stri
   sql().prepare('UPDATE user_identities SET secret_hash = ? WHERE user_id = ? AND provider = ? AND identifier = ?').run(hashPassword(password), userId, provider, normalizeIdentifier(provider, identifier));
 }
 
+/** 启动时按环境变量创建或同步管理员密码账号（密码仅通过 .env 传入，不写入代码库） */
+export function bootstrapPasswordAccount(rawUsername?: string, rawPassword?: string): User | null {
+  const username = (rawUsername || '').trim().toLowerCase();
+  const password = (rawPassword || '').trim();
+  if (!username || !password) return null;
+  return tx(sql(), () => {
+    const existing = findUserByIdentity('password', username);
+    if (existing) {
+      setPassword(existing.id, 'password', username, password);
+      makeRegistered(existing.id);
+      if (!existing.privacyAcceptedAt) acceptPrivacy(existing.id, PRIVACY_VERSION);
+      return getUser(existing.id)!;
+    }
+    const user = createUser();
+    addIdentity(user.id, 'password', username, { password, verified: true });
+    makeRegistered(user.id);
+    acceptPrivacy(user.id, PRIVACY_VERSION);
+    return getUser(user.id)!;
+  });
+}
+
 // ---------------- 登录态 ----------------
 
 const SESSION_DAYS = 60;

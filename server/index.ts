@@ -8,7 +8,7 @@ import { resolve, extname, join } from 'node:path';
 import type { ChatMessage, Habit, JournalEntry, MemoryItem, Profile, SimInput } from '../src/lib/types.ts';
 import { addDays, diffDays, today, weekStart } from '../src/lib/date.ts';
 import { currentUserId, db, emptyState, enterDemo, exitDemo, isDemo, now, replace, save, uid, withUser } from './db.ts';
-import { PRIVACY_VERSION, acceptPrivacy, addIdentity, createSession, createUser, defaultUserId, deleteUser, findOrCreateByIdentity, findUserByDevice, findUserByIdentity, getUser, issueCode, makeRegistered, normalizeIdentifier, listActiveUserIds, listIdentities, purgeExpired, resolveSession, revokeAllSessions, revokeSession, verifyCode } from './store/accounts.ts';
+import { PRIVACY_VERSION, acceptPrivacy, addIdentity, bootstrapPasswordAccount, createSession, createUser, defaultUserId, deleteUser, findOrCreateByIdentity, findUserByDevice, findUserByIdentity, getUser, issueCode, loginWithPassword, makeRegistered, normalizeIdentifier, listActiveUserIds, listIdentities, purgeExpired, resolveSession, revokeAllSessions, revokeSession, verifyCode } from './store/accounts.ts';
 import { sendLoginCode, smsConfigured } from './sms.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DB_FILE, sql, tx } from './store/sqlite.ts';
@@ -270,6 +270,18 @@ route('POST', '/api/auth/sms/login', ({ body, auth }) => {
     const s = createSession(userId, { client: auth.client, ip: auth.ip });
     return { token: s.token, expiresAt: s.expiresAt, userId, created, claimed };
   });
+});
+
+route('POST', '/api/auth/password/login', ({ body, auth }) => {
+  const username = String(body.username || '').trim().toLowerCase();
+  const password = String(body.password || '');
+  if (!username || !password) throw new HttpError(400, '请输入账号和密码');
+  rateLimit('pw-login:' + auth.ip, 30, 3600_000);
+  rateLimit('pw-login-u:' + username, 20, 3600_000);
+  const user = loginWithPassword(username, password);
+  if (!user) throw new HttpError(401, '账号或密码不正确');
+  const s = createSession(user.id, { client: auth.client, ip: auth.ip });
+  return { token: s.token, expiresAt: s.expiresAt, userId: user.id, created: false, claimed: false };
 });
 
 route('POST', '/api/auth/logout', ({ auth }) => {
@@ -721,12 +733,12 @@ const server = createServer(async (req, res) => {
     const ip = (process.env.TRUST_PROXY === '1' && String(req.headers['x-real-ip'] || '')) || req.socket.remoteAddress || '';
     const auth: Auth = { userId: userId || '', token, ip, client: String(req.headers['user-agent'] || '').slice(0, 120) };
     if (!userId && url.pathname === '/api/public/records') return send(res, 200, { loggedIn: false });
-    if (!userId && url.pathname !== '/api/auth/anonymous') {
+    if (!userId && url.pathname !== '/api/auth/anonymous' && url.pathname !== '/api/auth/password/login') {
       if (raw || AUTH_REQUIRED) return send(res, 401, { error: '登录已失效，请重新登录' });
       auth.userId = userId = defaultUserId();
     }
     const invoke = () => r.handler({ body, params, query: url.searchParams, auth });
-    if (url.pathname === '/api/auth/anonymous' || url.pathname === '/api/auth/logout' ||
+    if (url.pathname === '/api/auth/anonymous' || url.pathname === '/api/auth/password/login' || url.pathname === '/api/auth/logout' ||
         (method === 'DELETE' && url.pathname === '/api/account')) return send(res, 200, await invoke());
     if (!userId) return send(res, 401, { error: '请先获取会话' });
     const beforeConsent = ['/api/account', '/api/account/privacy', '/api/export', '/api/reset'];
@@ -748,6 +760,10 @@ const server = createServer(async (req, res) => {
     send(res, status, { error: status >= 500 && production ? '服务暂不可用，请稍后再试' : e.message });
   }
 });
+const bootstrappedAdmin = bootstrapPasswordAccount(process.env.ADMIN_USERNAME, process.env.ADMIN_PASSWORD);
+if (bootstrappedAdmin) {
+  console.log(`[wayfinder] 已同步管理员密码账号：${(process.env.ADMIN_USERNAME || '').trim().toLowerCase()}`);
+}
 const host = process.env.HOST || '127.0.0.1';
 server.listen(PORT, host, () => {
   console.log(`[life-copilot] API 运行在 http://${host}:${(server.address() as {port:number}).port}  大模型：${llmInfo.enabled ? llmInfo.model : '未配置（使用本地规则引擎）'}  数据库：${DB_FILE}`);

@@ -346,4 +346,17 @@ WHERE id IN (
 );
 `,
   },
+  {
+    version: 5,
+    name: 'cloud chat drafts',
+    sql: `
+CREATE TABLE chat_drafts (
+  space_id   TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  day        TEXT NOT NULL,
+  messages   TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (space_id, day)
+);
+`,
+  },
 ];

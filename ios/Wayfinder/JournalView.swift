@@ -83,15 +83,26 @@ struct ReviewView: View {
                 }
             }
             .task { await loadOpening() }
-            .onChange(of: store.today) { _, _ in Task { await loadOpening() } }
+            .onChange(of: store.today) { _, _ in
+                messages = [ChatMessage(role: "assistant", content: fallbackOpening)]
+                Task { await loadOpening() }
+            }
+            .onChange(of: store.account?.userId) { _, _ in
+                messages = [ChatMessage(role: "assistant", content: fallbackOpening)]
+                Task { await loadOpening() }
+            }
         }
     }
 
-    /// 成长 → 复盘：根据今天的任务、习惯和落后情况生成开场和今日清单
+    /// 成长 → 复盘：根据今天的任务、习惯和落后情况生成开场和今日清单，并恢复当天的云端聊天记录
     private func loadOpening() async {
         guard let o = try? await store.api.request("/review/opening?date=\(store.today)", as: ReviewOpening.self) else { return }
         opening = o
-        if messages.count == 1, messages[0].role == "assistant" { messages = [ChatMessage(role: "assistant", content: o.greeting)] }
+        if let saved = o.messages, !saved.isEmpty {
+            if messages.count <= 1 { messages = saved }
+        } else if messages.count == 1, messages[0].role == "assistant" {
+            messages = [ChatMessage(role: "assistant", content: o.greeting)]
+        }
     }
 
     private func checklist(_ o: ReviewOpening) -> some View {

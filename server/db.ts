@@ -89,6 +89,31 @@ export function save() {
   saveSpace(ctx().space);
 }
 
+/** 读取某天的云端复盘聊天记录 */
+export function getChatDraft(day: string): { role: 'user' | 'assistant'; content: string }[] | null {
+  const row = sql().prepare('SELECT messages FROM chat_drafts WHERE space_id = ? AND day = ?').get(ctx().space.spaceId, day) as { messages: string } | undefined;
+  if (!row) return null;
+  try {
+    const parsed = JSON.parse(row.messages);
+    return Array.isArray(parsed) && parsed.length ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 保存某天的云端复盘聊天记录（保留最近 80 条） */
+export function saveChatDraft(day: string, messages: { role: 'user' | 'assistant'; content: string }[]) {
+  const trimmed = messages.slice(-80);
+  sql().prepare(
+    'INSERT INTO chat_drafts (space_id, day, messages, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(space_id, day) DO UPDATE SET messages = excluded.messages, updated_at = excluded.updated_at',
+  ).run(ctx().space.spaceId, day, JSON.stringify(trimmed), new Date().toISOString());
+}
+
+/** 整理成日记后清空当天的聊天草稿 */
+export function clearChatDraft(day: string) {
+  sql().prepare('DELETE FROM chat_drafts WHERE space_id = ? AND day = ?').run(ctx().space.spaceId, day);
+}
+
 /** 用新数据整个替换当前空间（清空数据、导入时用） */
 export function replace(next: AppState) {
   const c = ctx();

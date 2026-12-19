@@ -406,6 +406,7 @@ struct ReviewOpening: Codable {
     var greeting: String
     var tasks: [OpeningTask]
     var habits: [Item]
+    var messages: [ChatMessage]?
 }
 
 struct OpeningTask: Codable, Identifiable {

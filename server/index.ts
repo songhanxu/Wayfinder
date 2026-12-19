@@ -7,7 +7,7 @@ import { readFileSync, existsSync, statSync } from 'node:fs';
 import { resolve, extname, join } from 'node:path';
 import type { ChatMessage, Habit, JournalEntry, MemoryItem, Profile, SimInput } from '../src/lib/types.ts';
 import { addDays, diffDays, today, weekStart } from '../src/lib/date.ts';
-import { currentUserId, db, emptyState, enterDemo, exitDemo, isDemo, now, replace, save, uid, withUser } from './db.ts';
+import { clearChatDraft, currentUserId, db, emptyState, enterDemo, exitDemo, getChatDraft, isDemo, now, replace, save, saveChatDraft, uid, withUser } from './db.ts';
 import { PRIVACY_VERSION, acceptPrivacy, addIdentity, bootstrapPasswordAccount, createSession, createUser, defaultUserId, deleteUser, findOrCreateByIdentity, findUserByDevice, findUserByIdentity, getUser, issueCode, loginWithPassword, makeRegistered, normalizeIdentifier, listActiveUserIds, listIdentities, purgeExpired, resolveSession, revokeAllSessions, revokeSession, verifyCode } from './store/accounts.ts';
 import { sendLoginCode, smsConfigured } from './sms.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -428,7 +428,11 @@ route('POST', '/api/goals/:id/report', async ({ params }) => {
 
 // ---------- 生活记录 ----------
 
-route('GET', '/api/review/opening', ({ query }) => reviewOpening(isDate(query.get('date')) ? query.get('date')! : today()));
+route('GET', '/api/review/opening', ({ query }) => {
+  const d = isDate(query.get('date')) ? query.get('date')! : today();
+  const messages = getChatDraft(d);
+  return { ...reviewOpening(d), ...(messages ? { messages } : {}) };
+});
 
 route('GET', '/api/patterns', () => findPatterns());
 
@@ -454,10 +458,13 @@ route('POST', '/api/goals/:id/tasks/:tid/reason', ({ params, body }) => {
 
 route('POST', '/api/journal/reply', async ({ body }) => {
   const s = db();
+  const date = isDate(body.date) ? body.date : today();
+  const incoming = messagesOf(body.messages);
   // 聊天里可能新建了目标/习惯，或者直接打了卡：有变化时告诉客户端刷新
   const snapshot = () => JSON.stringify([s.goals.map((g) => [g.id, g.title, g.why, g.deadline, g.weeklyHours, g.tasks.map((t) => [t.status, t.reason, t.due, t.title, t.rescheduled, t.estimateHours])]), s.habits.map((h) => [h.id, h.title, h.cue, h.target, h.logs.length, h.logs.at(-1)])]);
   const snap = snapshot();
-  const reply = await companionReply(messagesOf(body.messages), isDate(body.date) ? body.date : today());
+  const reply = await companionReply(incoming, date);
+  saveChatDraft(date, [...incoming, { role: 'assistant', content: reply }]);
   const nextSnap = snapshot();
   return { reply, ...(snap !== nextSnap ? { created: '1' } : {}) };
 });
@@ -496,6 +503,7 @@ route('POST', '/api/journal', ({ body }) => {
   s.journals.unshift(entry);
   s.journals.sort((a, b) => b.date.localeCompare(a.date));
   applyJournal(entry);
+  clearChatDraft(entry.date);
   const fresh = scan();
   save();
   return { entry, insights: fresh, wrapUp: reviewWrapUp(entry.date) };

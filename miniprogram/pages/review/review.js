@@ -29,6 +29,7 @@ Page({
   /** 成长 → 复盘：根据今天的任务、习惯和落后情况生成开场和今日清单 */
   async loadOpening(resetGreeting) {
     const today = app.globalData.today || D.today();
+    if (resetGreeting || this.day !== today) this.setData({previewId:''});
     this.day = today;
     try {
       const o = await request(`/review/opening?date=${today}`);
@@ -54,11 +55,11 @@ Page({
     const content = this.data.input.trim();
     if (!content || this.data.thinking) return;
     const messages = this.data.messages.concat({ role: 'user', content });
-    this.setData({ messages, input: '', thinking: true, error: '', userTurns: this.data.userTurns + 1 });
+    this.setData({ messages, previewId:'', input: '', thinking: true, error: '', userTurns: this.data.userTurns + 1 });
     this.scrollEnd();
     try {
       const r = await app.call('/journal/reply', { messages, date: app.globalData.today });
-      if (r.reply) this.setData({ messages: messages.concat({ role: 'assistant', content: r.reply }) });
+      if (r.reply) this.setData({ previewId:r.previewId || '', messages: messages.concat({ role: 'assistant', content: r.reply }) });
       if (r.error) this.setData({ error: r.error });
       if (r.created) {
         await app.refresh();
@@ -69,6 +70,18 @@ Page({
     }
     this.setData({ thinking: false });
     this.scrollEnd();
+  },
+
+  async decide(e) {
+    const {previewId,thinking} = this.data;
+    if (!previewId || thinking) return;
+    this.setData({thinking:true,error:''});
+    try {
+      const result = await app.act('/plan/decision',{body:{previewId,accept:e.currentTarget.dataset.action === 'confirm'}});
+      this.setData({messages:this.data.messages.concat({role:'assistant',content:result.reply})});
+      await this.loadOpening();
+    } catch (err) { this.setData({error:err.message}); }
+    finally { this.setData({thinking:false,previewId:''}); this.scrollEnd(); }
   },
 
   async extract() {

@@ -17,7 +17,8 @@ struct ReviewView: View {
     @State private var voiceOut = false
     @State private var draft: JournalDraft?
     @State private var error: String?
-    @State private var adjustingGoalTitle: String?
+    @State private var adjustingGoal: Router.PlanAdjustRequest?
+    @State private var previewId: String?
 
     private var userTurns: Int { messages.filter { $0.role == "user" }.count }
 
@@ -48,7 +49,15 @@ struct ReviewView: View {
                         }
                         ForEach(Array(messages.enumerated()), id: \.offset) { i, m in Bubble(message: m).id(i) }
                         if thinking { Bubble(message: ChatMessage(role: "assistant", content: "…")).opacity(0.55) }
-                        if userTurns >= 1 {
+                        if let id = previewId {
+                            HStack {
+                                Button("确认调整") { decide(id, accept: true) }
+                                    .buttonStyle(.borderedProminent)
+                                Button("取消") { decide(id, accept: false) }
+                                    .buttonStyle(.bordered)
+                            }
+                            .disabled(thinking)
+                        } else if userTurns >= 1 && !thinking {
                             AsyncButton {
                                 draft = try await store.call("/journal/extract", body: Payload(messages: messages, date: store.today), as: JournalDraft.self)
                             } label: { Label("整理成日记", systemImage: "sparkles") }
@@ -96,6 +105,8 @@ struct ReviewView: View {
             .onChange(of: store.today) { _, _ in
                 draft = nil
                 wrapUp = nil
+                adjustingGoal = nil
+                previewId = nil
                 opening = nil
                 messages = [ChatMessage(role: "assistant", content: fallbackOpening)]
                 Task { await loadOpening() }
@@ -103,6 +114,8 @@ struct ReviewView: View {
             .onChange(of: store.account?.userId) { _, _ in
                 draft = nil
                 wrapUp = nil
+                adjustingGoal = nil
+                previewId = nil
                 opening = nil
                 messages = [ChatMessage(role: "assistant", content: fallbackOpening)]
                 Task { await loadOpening() }
@@ -166,13 +179,13 @@ struct ReviewView: View {
 
     private var composer: some View {
         VStack(spacing: 8) {
-            if let title = adjustingGoalTitle {
+            if let title = adjustingGoal?.goalTitle {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 6) {
                         Image(systemName: "slider.horizontal.3").font(.caption).foregroundStyle(Color.wechatInk)
                         Text("正在调整「\(title)」").font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
                         Spacer()
-                        Button { adjustingGoalTitle = nil } label: {
+                        Button { adjustingGoal = nil } label: {
                             Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.tertiary)
                         }
                         .buttonStyle(.plain)
@@ -182,7 +195,6 @@ struct ReviewView: View {
                         HStack(spacing: 8) {
                             ForEach(planQuickPrompts, id: \.self) { prompt in
                                 Button {
-                                    adjustingGoalTitle = nil
                                     send(prompt)
                                 } label: {
                                     Text(prompt)
@@ -201,8 +213,7 @@ struct ReviewView: View {
                 }
                 .padding(.top, 6)
             }
-            ChatComposer(placeholder: adjustingGoalTitle != nil ? "告诉我你想怎么调整计划…" : "说说今天…", input: $input, busy: thinking, speech: speech) {
-                adjustingGoalTitle = nil
+            ChatComposer(placeholder: adjustingGoal != nil ? "告诉我你想怎么调整计划…" : "说说今天…", input: $input, busy: thinking, speech: speech) {
                 send($0)
             }
         }
@@ -220,16 +231,46 @@ struct ReviewView: View {
     private func consumePlanAdjustRequest() {
         guard let req = router.planAdjustRequest else { return }
         router.planAdjustRequest = nil
-        adjustingGoalTitle = req.goalTitle
+        adjustingGoal = req
+        previewId = nil
         let prompt = "好的，我们一起来调整「\(req.goalTitle)」的计划。你可以直接告诉我哪里不太合适——比如某几天没空想挪一下、任务太密想精简或拆小、或者想修改每周投入和截止日期。"
         if messages.last?.content != prompt {
             messages.append(ChatMessage(role: "assistant", content: prompt))
         }
     }
 
+    private struct Decision: Encodable {
+        let previewId: String
+        let accept: Bool
+    }
+
+    private func decide(_ id: String, accept: Bool) {
+        guard !thinking else { return }
+        thinking = true
+        error = nil
+        Task {
+            defer { thinking = false }
+            do {
+                let result = try await store.act("/plan/decision", body: Decision(previewId: id, accept: accept), as: [String:String].self)
+                guard previewId == id else { return }
+                previewId = nil
+                adjustingGoal = nil
+                if let text = result["reply"] { messages.append(ChatMessage(role: "assistant", content: text)) }
+                await loadOpening()
+            } catch {
+                if (error as? APIClient.ServerError)?.status == 409 { previewId = nil }
+                self.error = error.localizedDescription
+            }
+        }
+    }
+
     private func send(_ text: String) {
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !content.isEmpty, !thinking else { return }
+        let scope = adjustingGoal
+        let account = store.account?.userId
+        let day = store.today
+        previewId = nil
         messages.append(ChatMessage(role: "user", content: content))
         // 语音发送时保留输入框里没发出去的文字
         if text == input { input = "" }
@@ -237,7 +278,12 @@ struct ReviewView: View {
         error = nil
         Task {
             do {
-                let r = try await store.call("/journal/reply", body: Payload(messages: messages, date: store.today), as: [String: String].self)
+                let r = try await store.call("/journal/reply", body: Payload(messages: messages, date: day, goalId: scope?.goalId), as: [String: String].self)
+                guard account == store.account?.userId, day == store.today, scope == adjustingGoal else {
+                    thinking = false
+                    return
+                }
+                previewId = r["previewId"]
                 let reply = r["reply"]
                 if let reply { messages.append(ChatMessage(role: "assistant", content: reply)) }
                 error = r["error"]
@@ -256,6 +302,7 @@ struct ReviewView: View {
     private struct Payload: Encodable {
         var messages: [ChatMessage]
         var date: String
+        var goalId: String? = nil
     }
 }
 

@@ -37,7 +37,11 @@
         <view class="bubble">…</view>
       </view>
 
-      <view class="center" style="margin:8rpx 0 24rpx" wx:if="{{userTurns >= 1}}">
+      <view class="row" wx:if="{{previewId}}">
+        <button class="btn" disabled="{{thinking}}" data-action="confirm" bindtap="decide">确认调整</button>
+        <button class="btn ghost" disabled="{{thinking}}" data-action="cancel" bindtap="decide">取消</button>
+      </view>
+      <view class="center" style="margin:8rpx 0 24rpx" wx:elif="{{userTurns >= 1 && !thinking}}">
         <button class="btn {{userTurns >= 3 ? '' : 'gray'}}" hover-class="btn-hover" loading="{{extracting}}" bindtap="extract">✦ 整理成日记</button>
       </view>
       <view class="foot red center" wx:if="{{error}}" style="margin-bottom:24rpx">{{error}}</view>

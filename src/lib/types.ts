@@ -66,6 +66,8 @@ export interface Task {
 }
 
 export interface Milestone {
+  weekly?: { title: string; weekday: number; estimateHours: number }[];
+  oneOff?: { title: string; due: string; estimateHours: number }[];
   id: ID;
   title: string;
   level: 'year' | 'quarter' | 'month' | 'phase';
@@ -84,6 +86,7 @@ export interface Feasibility {
 export type DiagnosisCause = 'too_hard' | 'no_time' | 'goal_changed' | 'other';
 
 export interface Adjustment {
+  baseRevision?: string;
   id: ID;
   createdAt: string;
   trigger: string;
@@ -109,6 +112,7 @@ export interface Adjustment {
 }
 
 export interface Goal {
+  plannedThrough?: string;
   id: ID;
   title: string;
   why: string;

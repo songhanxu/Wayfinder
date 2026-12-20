@@ -338,3 +338,118 @@ test('offline review preserves the message and reports AI unavailable', async t 
   assert.match(failure.error,/AI/);
   assert.deepEqual((await api('review/opening?date='+date,token)).messages,messages);
 });
+
+test('plan preview is scoped, exact, single-use and reversible across requests', async t => {
+  let action, args;
+  const {api,guest,requests,env}=await reviewModel(t, req=>{
+    if(req.messages.at(-1).role==='tool') return {content:'工具返回'};
+    return {content:null,tool_calls:[{id:'a',type:'function',function:{name:action,arguments:JSON.stringify(args)}}]};
+  },{AI_GUEST_DAILY:'30'});
+  const a=await guest(), other=await guest();
+  const later=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
+  const create=title=>api('goals',a.token,{title,deadline:later(110),deadlineType:'flexible',weeklyHours:6});
+  const g=await create('读书'), b=await create('跑步');
+  await api('goals/'+g.id+'/tasks',a.token,{title:'远期交付',due:g.deadline});
+  const state=async()=> (await api('state',a.token)).state.goals.find(x=>x.id===g.id);
+  const before=await state();
+  await api('account/ai',a.token,{enabled:true,version:a.version,provider:'Test'});
+  async function ask(name,params) {
+    action=name; args=params;
+    return api('journal/reply',a.token,{goalId:g.id,messages:[{role:'user',content:'测试'}]});
+  }
+  const shift=id=>ask('replan',{operations:[{op:'shift',goalId:id,days:2,allFuture:true}]});
+  const decide=(r,accept=true,status=200,token=a.token)=>api('plan/decision',token,{previewId:r.previewId,accept},'POST',status);
+  await ask('get_plan',{});
+  assert.ok(!requests.at(-1).messages.at(-1).content.includes(b.id));
+  assert.match(requests.at(-1).messages.at(-1).content,/远期交付/);
+  assert.ok(!(await shift(b.id)).previewId);
+  assert.ok(!(await ask('replan',{operations:[{op:'drop',taskId:b.tasks[0].id}]})).previewId);
+  assert.ok(!(await ask('replan',{operations:[{op:'shift',goalId:g.id,days:2}]})).previewId);
+  const expired=await shift(g.id);
+  execFileSync(process.execPath,['--experimental-sqlite','--no-warnings','-e',
+    "new (require('node:sqlite').DatabaseSync)(process.argv[1]).exec('UPDATE plan_changes SET created=0')",env.DB_FILE]);
+  await decide(expired,true,409);
+  const rejected=await shift(g.id);
+  assert.match(rejected.reply,/远期交付/);
+  assert.match(requests.at(-1).messages.at(-1).content,/远期交付/);
+  await decide(rejected,false);
+  await decide(rejected,true,409);
+  const preview=await shift(g.id);
+  assert.deepEqual(await state(),before);
+  await decide(preview,true,409,other.token);
+  await decide(preview);
+  await decide(preview,true,409);
+  const first=await state();
+  assert.equal(first.deadline,later(112));
+  assert.equal(first.milestones.at(-1).end,first.deadline);
+  assert.equal(first.tasks.length,before.tasks.length);
+  await decide(await ask('update_goal',{id:g.id,weeklyHours:3}));
+  assert.equal((await state()).weeklyHours,3);
+  await decide(await ask('undo_plan',{}));
+  assert.deepEqual(await state(),first);
+  await decide(await ask('undo_plan',{}));
+  assert.deepEqual(await state(),before);
+  const stale=await shift(g.id);
+  await api('goals/'+g.id+'/tasks/'+before.tasks[0].id,a.token,{title:'手动更新'},'PATCH');
+  await decide(stale,true,409);
+  assert.equal((await state()).tasks[0].title,'手动更新');
+  await decide(await shift(g.id));
+  await api('goals/'+g.id+'/tasks/'+before.tasks[0].id,a.token,{status:'done'},'PATCH');
+  await assert.rejects(ask('undo_plan',{}),/计划已有变化/);
+});
+
+test('long plans roll forward once, preserving dropped tasks and the deadline', t => {
+  const dir=mkdtempSync(join(tmpdir(),'wayfinder-roll-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  execFileSync(process.execPath,['--experimental-strip-types','--experimental-sqlite','--no-warnings','--input-type=module','-e',`
+    import assert from 'node:assert/strict';
+    import {today,addDays} from './src/lib/date.ts';
+    import {db,save,withUser} from './server/db.ts';
+    import {createUser} from './server/store/accounts.ts';
+    import {planGoal,rollPlans} from './server/ai/goal.ts';
+    const id=createUser().id, at=addDays(today(),130);
+    await withUser(id,async()=>{
+      const g=await planGoal({title:'备考英语',deadline:addDays(today(),315)},db().profile,async()=>null);
+      db().goals.push(g);
+      assert.ok(!g.tasks.some(t=>t.due>=at));
+      assert.ok(rollPlans(at));
+      const next=g.tasks.filter(t=>t.due>=at);
+      assert.ok(next.length>=3);
+      next[0].rescheduled=true;
+      save();
+    });
+    withUser(id,()=>{
+      const g=db().goals[0];
+      assert.equal(rollPlans(at),false);
+      assert.ok(rollPlans(addDays(at,7)));
+      assert.ok(rollPlans(addDays(g.deadline,-3)));
+      assert.equal(g.plannedThrough,g.deadline);
+      assert.ok(g.tasks.every(t=>t.due<=g.deadline));
+      assert.ok(g.tasks.some(t=>t.rescheduled));
+    });
+  `],{env:{PATH:process.env.PATH,LUSHU_TEST:'1',DB_FILE:join(dir,'roll.db'),DATA_FILE:join(dir,'roll.json')}});
+});
+
+test('diagnostic adjustment checks task changes and supports undo through chat',async t=>{
+  const {api,guest}=await reviewModel(t,req=>req.messages.at(-1).role==='tool' ? {content:'撤销'} :
+    {content:null,tool_calls:[{id:'undo',type:'function',function:{name:'undo_plan',arguments:'{}'}}]});
+  const {token,version}=await guest();
+  const deadline=new Date(Date.now()+90*86400000).toISOString().slice(0,10);
+  const g=await api('goals',token,{title:'写作',deadline,deadlineType:'flexible',weeklyHours:6});
+  const path='goals/'+g.id;
+  const first=await api(path+'/diagnose',token,{});
+  await api(path+'/tasks/'+g.tasks[0].id,token,{status:'done'},'PATCH');
+  const resolve=(adj,accept,status=200)=>api(path+'/adjustments/'+adj.id,token,{accept},'POST',status);
+  await resolve(first,true,409);
+  await resolve(first,false);
+  const adj=await api(path+'/diagnose',token,{});
+  assert.ok(adj.proposal.changes.length);
+  await resolve(adj,true);
+  await api('account/ai',token,{enabled:true,version,provider:'Test'});
+  const {previewId}=await api('journal/reply',token,{goalId:g.id,messages:[{role:'user',content:'撤销'}]});
+  assert.ok(previewId);
+  await api('plan/decision',token,{previewId,accept:true});
+  const restored=(await api('state',token)).state.goals[0];
+  assert.equal(restored.deadline,deadline);
+  assert.equal(restored.tasks[0].status,'done');
+});

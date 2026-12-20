@@ -1,12 +1,13 @@
-import type { BlockReason, ChatMessage, Habit } from '../../src/lib/types.ts';
+import type { BlockReason, ChatMessage, Habit, Goal } from '../../src/lib/types.ts';
 import { today } from '../../src/lib/date.ts';
 import { db, save, uid, userContext } from '../db.ts';
 import { chatWithTools, llmInfo, type ChatTool, type GenerateJSON } from '../llm.ts';
 import { planGoal, type GoalInput } from './goal.ts';
-import { applyPlanOps, planText, undoPlan, type PlanOp } from './replan.ts';
+import { alignPlan, describe, lastChange, revision, stage } from './changes.ts';
+import { applyPlanOps, planText, type PlanOp } from './replan.ts';
 
 const system = `你是路书，陪用户聊日常、复盘生活、整理日记，也能帮用户管理目标、习惯和计划。
-自然回应用户当下想聊的事。需要了解用户数据时用工具查询。只有用户明确委托操作时才写入，分享经历本身不等于打卡。对象或必要信息不明确时先问清楚。根据工具的实际结果回答。`;
+自然回应用户当下想聊的事。需要了解用户数据时用工具查询。只有用户明确委托操作时才写入，分享经历本身不等于打卡。对象或必要信息不明确时先问清楚。根据工具的实际结果回答。调整、撤销和修改已有目标只生成预览，由用户点击确认后执行。shift 必须指定起止日期，只有用户明确要求全部顺延时才可传 allFuture=true。`;
 
 // 工具声明与执行前校验共用同一份参数定义。
 type Schema = {
@@ -27,14 +28,14 @@ const goal = {
 const operation = object({
   op: { ...text(), enum: ['move','shift','drop','edit','add'] }, taskId: text(), goalId: text(),
   title: text(200), due: dateField, from: dateField, to: dateField,
-  days: { type: 'integer', minimum: -14, maximum: 28 }, estimateHours: { type: 'number', minimum: 0.5, maximum: 8 },
+  allFuture: { type: 'boolean' }, days: { type: 'integer', minimum: -14, maximum: 28 }, estimateHours: { type: 'number', minimum: 0.5, maximum: 8 },
 }, ['op']);
 
 function tool(name: string, description: string, parameters: Schema): ChatTool {
   return { type: 'function', function: { name, description, parameters } };
 }
 const tools = [
-  tool('get_plan', '查询当前用户的目标、近期任务、习惯、打卡状态和对应 ID。', object({})),
+  tool('get_plan', '查询目标、近期任务、习惯、打卡状态和 ID。传 goalId 可查询该目标的全部未完成任务。', object({goalId:text()})),
   tool('create_habit', '创建习惯，cue 为触发场景，target 为达成标准。', object(habit, ['title'])),
   tool('update_habit', '按 ID 修改已有习惯，只传需要更新的字段。', object({ id: text(), ...habit }, ['id'])),
   tool('create_goal', '创建目标并生成计划。需要目标和未来截止日，deadlineType 为固定或可调整。', object(goal, ['title','deadline','deadlineType'])),
@@ -42,7 +43,7 @@ const tools = [
   tool('check_in', '给用户指定的习惯或任务打卡，done 表示是否完成，value 可记录时间或数量。', object({
     kind: { ...text(), enum: ['habit','task'] }, id: text(), done: { type: 'boolean' }, value: text(30), reason,
   }, ['kind','id','done'])),
-  tool('replan', '批量调整计划。move 需 taskId 和 due；drop 需 taskId；edit 需 taskId 与 title 或 estimateHours；add 需 goalId、title 和 due；shift 需 goalId 和 days，可限定 from、to。拆分用 edit 加 add。', object({
+  tool('replan', '批量调整计划。move 需 taskId 和 due；drop 需 taskId；edit 需 taskId 与 title 或 estimateHours；add 需 goalId、title 和 due；shift 需 goalId、days 和 from、to，全部未来任务需 allFuture=true。拆分用 edit 加 add。', object({
     operations: { type: 'array', items: operation, minItems: 1, maxItems: 20 }, why: text(120), reason,
   }, ['operations'])),
   tool('undo_plan', '撤销最近一次可撤销的计划调整。', object({})),
@@ -74,30 +75,43 @@ function valid(schema: Schema, value: unknown): boolean {
   }
 }
 
-function validOperation(op: PlanOp): boolean {
-  const goals = db().goals.filter(g => g.status === 'active');
+function validOperation(op: PlanOp, goals: Goal[]): boolean {
   if (op.op === 'shift' || op.op === 'add') {
     if (!goals.some(g => g.id === op.goalId)) return false;
-    return op.op === 'add' ? !!op.title && !!op.due : !!op.days && (!op.from || !op.to || op.from <= op.to);
+    return op.op === 'add' ? !!op.title && !!op.due : !!op.days && (op.allFuture ? !op.from && !op.to : !!op.from && !!op.to && op.from <= op.to);
   }
   if (!goals.some(g => g.tasks.some(t => t.id === op.taskId && t.status === 'todo' && !t.rescheduled))) return false;
   if (op.op === 'move') return !!op.due;
   return op.op === 'drop' || !!op.title || !!op.estimateHours;
 }
 
-async function execute(name: string, raw: unknown, date: string, generateJSON: GenerateJSON) {
+interface Draft {
+  goalId?: string;
+  before: Goal[];
+  after: Goal[];
+  undoId?: string;
+}
+
+async function execute(draft: Draft, name: string, raw: unknown, date: string, generateJSON: GenerateJSON) {
   const spec = tools.find(t => t.function.name === name);
   if (!spec || !valid(spec.function.parameters as Schema, raw)) return { error: '工具或参数无效' };
   const s = db();
-  const active = s.goals.filter(g => g.status === 'active');
+  const active = draft.after;
+  if (draft.goalId && !['get_plan','update_goal','replan','undo_plan'].includes(name))
+    return {error:'请先退出单目标调整模式'};
+  if (draft.undoId && name !== 'get_plan') return {error:'请先确认撤销'};
   switch (name) {
-    case 'get_plan':
+    case 'get_plan': {
+      const {goalId} = raw as {goalId?:string};
+      const selected = goalId ? active.filter(g=>g.id===goalId) : active;
+      if (goalId && !selected.length) return {error:'当前范围内没有此目标'};
       return {
-        plan: planText(date),
-        habits: s.habits.map(({id,title,cue,target,logs}) => ({id,title,cue,target,log:logs.find(l => l.date === date)})),
-        goals: active.map(({id,title,weeklyHours,tasks}) => ({id,title,weeklyHours,completed:tasks.filter(t => t.doneAt === date).map(t => t.title)})),
-        profile: s.profile.permissions.useJournal ? userContext() : undefined,
+        plan: planText(selected, date, Boolean(draft.goalId || goalId)),
+        habits: draft.goalId ? [] : s.habits.map(({id,title,cue,target,logs}) => ({id,title,cue,target,log:logs.find(l => l.date === date)})),
+        goals: selected.map(({id,title,weeklyHours,tasks}) => ({id,title,weeklyHours,completed:tasks.filter(t => t.doneAt === date).map(t => t.title)})),
+        profile: !draft.goalId && s.profile.permissions.useJournal ? userContext() : undefined,
       };
+    }
     case 'create_habit':
     case 'update_habit': {
       const {id, ...fields} = raw as Partial<Pick<Habit,'title'|'cue'|'target'|'id'>>;
@@ -131,9 +145,13 @@ async function execute(name: string, raw: unknown, date: string, generateJSON: G
       }
       const g = active.find(g => g.id === id);
       if (!g || !Object.keys(fields).length) return { error: '找不到目标或缺少修改内容' };
+      if (fields.deadline && g.milestones.some(m => m.start > fields.deadline!))
+        return {error:'新截止日早于已有阶段，请先重新规划阶段'};
+      if (fields.deadline && g.tasks.some(t=>!t.rescheduled && t.due > fields.deadline!))
+        return {error:'仍有任务晚于新截止日，请先调整这些任务'};
       Object.assign(g, fields);
-      save();
-      return { id, ...fields };
+      alignPlan(g);
+      return { pending:true, id, ...fields };
     }
     case 'check_in': {
       const { kind,id,done,value,reason } = raw as { kind: string; id: string; done: boolean; value?: string; reason?: BlockReason };
@@ -145,7 +163,7 @@ async function execute(name: string, raw: unknown, date: string, generateJSON: G
         h.logs.push({ date, done, value, source: 'journal' });
         h.logs.sort((a,b) => a.date.localeCompare(b.date));
       } else {
-        const task = active.flatMap(g => g.tasks).find(t => t.id === id && !t.rescheduled && t.status === 'todo');
+        const task = s.goals.filter(g=>g.status==="active").flatMap(g => g.tasks).find(t => t.id === id && !t.rescheduled && t.status === 'todo');
         if (!task) return { error: '找不到待办任务' };
         if (done) Object.assign(task, {status:'done',doneAt:date,reason:undefined,reasonNote:undefined});
         else task.reason = reason ?? 'other';
@@ -155,16 +173,39 @@ async function execute(name: string, raw: unknown, date: string, generateJSON: G
     }
     case 'replan': {
       const {operations, why, reason} = raw as {operations: PlanOp[]; why?: string; reason?: BlockReason};
-      if (!operations.every(validOperation)) return { error: '操作参数不完整或目标、任务不可用' };
-      return { changes: applyPlanOps(operations, date, why, reason) };
+      if (!operations.every(op=>validOperation(op,active))) return { error: '操作参数不完整或目标、任务不可用' };
+      const previous = structuredClone(active);
+      applyPlanOps(active, operations, today(), why, reason);
+      for (const g of active) if (g.adjustments[0]?.id !== draft.before.find(b=>b.id===g.id)?.adjustments[0]?.id) alignPlan(g);
+      const changes = active.map((g,i)=>describe(previous[i],g)).filter(Boolean);
+      return { pending:changes.length>0, changes };
     }
-    case 'undo_plan': return { reversed: undoPlan() };
+    case 'undo_plan': {
+      if (active.some((g,i)=>revision(g)!==revision(draft.before[i]))) return {error:'请先处理本次预览'};
+      const undo = lastChange(draft.goalId);
+      if (!undo) return {error:'没有可撤销的调整'};
+      Object.assign(draft,undo);
+      return {pending:true};
+    }
   }
 }
 
-export async function companionReply(messages: ChatMessage[], date = today()): Promise<string> {
-  return chatWithTools([
-    { role: 'system', content: `${system}\n今天是${today()}，复盘日期为${date}，当前模型为${llmInfo.model}。` },
+export async function companionReply(messages: ChatMessage[], date = today(), goalId?: string,
+  preview?: (id:string)=>void): Promise<string> {
+  const before = structuredClone(db().goals.filter(g=>g.status==='active' && (!goalId || g.id===goalId)));
+  const draft: Draft = {goalId,before,after:structuredClone(before)};
+  const scope = goalId ? '仅调整目标 '+goalId+'「'+before[0].title+'」，不得操作其他目标。' : '';
+  const reply = await chatWithTools([
+    { role: 'system', content: `${system}\n今天是${today()}，复盘日期为${date}，当前模型为${llmInfo.model}。${scope}` },
     ...messages.map(({role,content}) => ({role,content})),
-  ], tools, (name, args, generateJSON) => execute(name, args, date, generateJSON));
+  ], goalId ? tools.filter(t=>['get_plan','update_goal','replan','undo_plan'].includes(t.function.name)) : tools,
+  (name, args, generateJSON) => execute(draft, name, args, date, generateJSON));
+  const changed = draft.after.filter((g,i)=>revision(g)!==revision(draft.before[i]));
+  if (!changed.length) return reply;
+  const pending = stage({
+    before:draft.before.filter(g=>changed.some(x=>x.id===g.id)), after:changed, undoId:draft.undoId,
+  },date);
+  if (!pending) return '没有需要调整的任务，计划保持不变。';
+  preview?.(pending.previewId);
+  return pending.reply;
 }

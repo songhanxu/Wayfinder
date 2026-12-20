@@ -359,4 +359,14 @@ CREATE TABLE chat_drafts (
 );
 `,
   },
+  {
+    version: 6, name: 'plan previews and undo history',
+    sql: `
+CREATE TABLE plan_changes (
+  id TEXT PRIMARY KEY, space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+  created INTEGER NOT NULL, applied INTEGER, payload TEXT NOT NULL
+);
+CREATE INDEX plan_changes_space ON plan_changes(space_id,applied);
+`,
+  },
 ];

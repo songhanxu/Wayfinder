@@ -6,6 +6,7 @@ import { addDays, diffDays, label, today, weekStart } from '../../src/lib/date.t
 import { chatJSON } from '../llm.ts';
 import { db, now, uid, userContext } from '../db.ts';
 import { bedMinutes, clamp, countHits } from '../text.ts';
+import { alignPlan, describe, remember, revision } from './changes.ts';
 import { goalProgress } from './goal.ts';
 import { REASON_TEXT } from './patterns.ts';
 
@@ -275,6 +276,10 @@ export async function diagnose(goalId: string): Promise<Adjustment> {
   if (llm && ['too_hard', 'no_time', 'goal_changed', 'other'].includes(llm.cause)) cause = llm.cause;
 
   const proposal = buildProposal(g, cause, missed, realizedWeekly, at);
+  const preview = structuredClone(g);
+  applyProposal(preview,proposal,at);
+  proposal.changes = describe(g,preview).split('\n').slice(1);
+  if (!proposal.changes.length) proposal.changes = ['本次没有任务需要调整'];
   // 方案的摘要和条目必须与“采纳后实际执行的改动”一致，所以始终用规则生成的版本；大模型只负责解释原因
 
 
@@ -285,6 +290,7 @@ export async function diagnose(goalId: string): Promise<Adjustment> {
     diagnosis: { cause, explanation: llm?.explanation || explain(cause, stressedDays.length, js.length, realizedWeekly, g.weeklyHours), evidence },
     proposal,
     status: 'pending',
+    baseRevision: revision({...g,adjustments:g.adjustments.filter(a=>a.status!=='pending')}),
   };
   g.adjustments = g.adjustments.filter((a) => a.status !== 'pending');
   g.adjustments.unshift(adj);
@@ -395,14 +401,7 @@ function narrowScope(g: Goal, missed: Task[], weeklyHours: number, at: string): 
   };
 }
 
-export function resolveAdjustment(goalId: string, adjId: string, accept: boolean) {
-  const g = db().goals.find((x) => x.id === goalId);
-  const a = g?.adjustments.find((x) => x.id === adjId);
-  if (!g || !a || a.status !== 'pending') throw new Error('调整方案不存在或已处理');
-  a.status = accept ? 'accepted' : 'rejected';
-  if (!accept) return g;
-  const at = today();
-  const p = a.proposal;
+function applyProposal(g: Goal, p: Adjustment['proposal'], at: string) {
   const dropIds = new Set(p.dropTaskIds || []);
   for (const t of g.tasks) {
     if (!p.removeTaskIds.includes(t.id) && !dropIds.has(t.id)) continue;
@@ -410,7 +409,7 @@ export function resolveAdjustment(goalId: string, adjId: string, accept: boolean
     t.rescheduled = true;
     if (dropIds.has(t.id) || g.deadlineType === 'fixed') t.dropped = true;
   }
-  if (p.shiftDays) for (const t of g.tasks) if (t.status === 'todo' && t.due >= at) t.due = addDays(t.due, p.shiftDays);
+  if (p.shiftDays) for (const t of g.tasks) if (!t.rescheduled && t.status === 'todo' && t.due >= at) t.due = addDays(t.due, p.shiftDays);
   for (const t of p.addTasks) g.tasks.push({ ...t, id: uid('t_'), goalId: g.id, status: 'todo' });
   g.tasks.sort((x, y) => x.due.localeCompare(y.due));
   if (p.weeklyHours) g.weeklyHours = p.weeklyHours;
@@ -419,8 +418,23 @@ export function resolveAdjustment(goalId: string, adjId: string, accept: boolean
     const last = g.milestones[g.milestones.length - 1];
     if (last) last.end = p.deadline;
   }
+  alignPlan(g);
+}
+
+export function resolveAdjustment(goalId: string, adjId: string, accept: boolean) {
+  const g = db().goals.find((x) => x.id === goalId);
+  const a = g?.adjustments.find((x) => x.id === adjId);
+  if (!g || !a || a.status !== 'pending') throw new Error('调整方案不存在或已处理');
+  const before = structuredClone(g);
+  before.adjustments = before.adjustments.filter(x=>x.id!==adjId);
+  if (accept && (!a.baseRevision || revision(before)!==a.baseRevision))
+    throw Object.assign(new Error('计划已变化，请取消旧方案并重新分析'),{status:409});
+  a.status = accept ? 'accepted' : 'rejected';
+  if (!accept) return g;
+  applyProposal(g,a.proposal,a.createdAt.slice(0,10));
   // 相关提醒视为已处理
   resolveInsights((i) => i.action?.targetId === g.id && i.action.type === 'replan');
+  remember({before:[before],after:[g]});
   return g;
 }
 

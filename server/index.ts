@@ -1,5 +1,7 @@
 // HTTP API（Node 原生 http，无额外依赖）。开发时由 Vite 代理 /api。
 
+import { decide } from './ai/changes.ts';
+import { rollPlans } from './ai/goal.ts';
 import { production, provider } from './env.ts';
 import { aiStatus, setAIConsent } from './ai-access.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -7,7 +9,7 @@ import { readFileSync, existsSync, statSync } from 'node:fs';
 import { resolve, extname, join } from 'node:path';
 import type { ChatMessage, Habit, JournalEntry, MemoryItem, Profile, SimInput } from '../src/lib/types.ts';
 import { addDays, diffDays, today, weekStart } from '../src/lib/date.ts';
-import { REVIEW_HISTORY_LIMIT, clearChatDraft, currentUserId, db, emptyState, enterDemo, exitDemo, getChatDraft, isDemo, now, replace, save, saveChatDraft, uid, withUser } from './db.ts';
+import { spaceId, REVIEW_HISTORY_LIMIT, clearChatDraft, currentUserId, db, emptyState, enterDemo, exitDemo, getChatDraft, isDemo, now, replace, save, saveChatDraft, uid, withUser } from './db.ts';
 import { PRIVACY_VERSION, acceptPrivacy, addIdentity, bootstrapPasswordAccount, createSession, createUser, defaultUserId, deleteUser, findOrCreateByIdentity, findUserByDevice, findUserByIdentity, getUser, issueCode, loginWithPassword, makeRegistered, normalizeIdentifier, listActiveUserIds, listIdentities, purgeExpired, resolveSession, revokeAllSessions, revokeSession, verifyCode } from './store/accounts.ts';
 import { sendLoginCode, smsConfigured } from './sms.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -90,6 +92,7 @@ function goalOf(id: string) {
 // ---------- 状态 ----------
 
 route('GET', '/api/state', () => {
+  rollPlans();
   const enabled = aiStatus(currentUserId()).enabled;
   return { state: db(), llm: { enabled, model: enabled ? llmInfo.model : null }, today: today(), demo: isDemo() };
 });
@@ -160,6 +163,7 @@ route('POST', '/api/demo/exit', () => {
 });
 
 route('POST', '/api/reset', () => {
+  sql().prepare('DELETE FROM plan_changes WHERE space_id=?').run(spaceId());
   if (isDemo()) exitDemo();
   else replace(emptyState());
   return { ok: true };
@@ -364,6 +368,7 @@ route('POST', '/api/goals', async ({ body }) => {
 route('DELETE', '/api/goals/:id', ({ params }) => {
   const s = db();
   goalOf(params.id);
+  sql().prepare("DELETE FROM plan_changes WHERE space_id=? AND EXISTS (SELECT 1 FROM json_each(payload,'$.before') WHERE json_extract(value,'$.id')=?)").run(spaceId(),params.id);
   s.goals = s.goals.filter((g) => g.id !== params.id);
   s.reports = s.reports.filter((r) => r.goalId !== params.id);
   s.insights = s.insights.filter((i) => i.action?.targetId !== params.id);
@@ -413,7 +418,8 @@ route('POST', '/api/goals/:id/diagnose', async ({ params }) => {
 });
 
 route('POST', '/api/goals/:id/adjustments/:aid', ({ params, body }) => {
-  const g = resolveAdjustment(params.id, params.aid, Boolean(body.accept));
+  if (typeof body.accept !== 'boolean') throw new HttpError(400, '请确认或取消调整');
+  const g = resolveAdjustment(params.id, params.aid, body.accept);
   save();
   return g;
 });
@@ -471,7 +477,19 @@ route('POST', '/api/goals/:id/tasks/:tid/reason', ({ params, body }) => {
   return t;
 });
 
+route('POST', '/api/plan/decision', ({body}) => {
+  if (typeof body.previewId !== 'string' || typeof body.accept !== 'boolean') throw new HttpError(400,'请确认或取消调整');
+  return tx(sql(),()=>{
+    const {day,reply} = decide(body.previewId,body.accept);
+    const messages = getChatDraft(day);
+    if (messages) saveChatDraft(day,[...messages,{role:'assistant',content:reply}]);
+    return {reply};
+  });
+});
+
 route('POST', '/api/journal/reply', async ({ body }) => {
+  if (body.goalId !== undefined && (typeof body.goalId !== 'string' || goalOf(body.goalId).status !== 'active'))
+    throw new HttpError(409,'目标已不可调整');
   const s = db();
   const date = isDate(body.date) ? body.date : today();
   const incoming = messagesOf(body.messages, REVIEW_HISTORY_LIMIT);
@@ -484,17 +502,19 @@ route('POST', '/api/journal/reply', async ({ body }) => {
   if (!ai.aiConsent) throw new HttpError(403, '请在账号设置中开启云端 AI');
   if (!ai.enabled) throw new HttpError(429, '云端 AI 额度已用完');
   const snap = snapshot();
+  let previewId: string | undefined;
   let reply: string;
   try {
-    reply = await companionReply(incoming.slice(-40), date);
+    reply = await companionReply(incoming.slice(-40), date, body.goalId, id=>{previewId=id});
   } catch (error) {
     console.warn('[review] 生成回复失败', error instanceof Error ? error.name : 'Error');
+    if ((error as {status?:number}).status === 409) throw error;
     if (snapshot() !== snap) return { error: '部分操作已保存，AI 暂未能生成回复。', created: '1' };
     throw new HttpError(503, '云端 AI 暂时无法回复');
   }
   saveChatDraft(date, [...incoming, { role: 'assistant', content: reply }]);
   const nextSnap = snapshot();
-  return { reply, ...(snap !== nextSnap ? { created: '1' } : {}) };
+  return { reply, previewId, ...(snap !== nextSnap ? { created: '1' } : {}) };
 });
 
 route('POST', '/api/journal/extract', async ({ body }) => {
@@ -813,12 +833,15 @@ setInterval(() => {
   for (const id of listActiveUserIds()) {
     try {
       withUser(id, () => {
-        if ((!AUTH_REQUIRED || getUser(id)?.privacyAcceptedAt) && db().profile.permissions.proactive && scan().length) save();
+        if (AUTH_REQUIRED && !getUser(id)?.privacyAcceptedAt) return;
+        const extended = rollPlans();
+        if (scan().length || extended) save();
       });
     } catch (e) {
       console.error('[scan]', id, e);
     }
   }
   purgeExpired();
+  sql().prepare('DELETE FROM plan_changes WHERE applied IS NULL AND created<?').run(Date.now()-1800000);
   sql().exec("DELETE FROM ai_usage WHERE day < date('now','-30 days')");
 }, 60 * 60 * 1000);

@@ -267,6 +267,13 @@ function sanitizePlan(llm: LLMPlan, goalId: string, start: string, deadline: str
     const last = i === raw.length - 1;
     const end = last ? deadline : clampDate(m.end, deadline);
     const ms: Milestone = { id: uid('m_'), title: String(m.title || '阶段').slice(0, 40), level: 'phase', start: cursor, end: end < cursor ? cursor : end };
+    const template = (t: LLMWeekly) => ({
+      title: String(t.title).slice(0,80), estimateHours: clamp(Number(t.estimateHours)||1,0.25,4),
+    });
+    ms.weekly = (Array.isArray(m.weekly) ? m.weekly : []).slice(0,5).filter(t=>t?.title)
+      .map(t=>({...template(t),weekday:clamp(Math.round(Number(t.weekday)||3),1,7)}));
+    ms.oneOff = (Array.isArray(m.oneOff) ? m.oneOff : []).slice(0,3).filter(t=>t?.title && isDate(t.due))
+      .map(t=>({...template({...t,weekday:1}),due:clampDate(t.due,ms.start)}));
     milestones.push(ms);
     cursor = ms.end < deadline ? addDays(ms.end, 1) : deadline;
     // 一次性任务优先占用当周时长
@@ -391,4 +398,51 @@ function ruleSuggestions(): GoalSuggestion[] {
   add({ title: `3 个月读完 ${Math.max(3, Math.round(p.weeklyHours / 2))} 本专业书`, reason: `按你每周 ${p.weeklyHours} 小时的时间估算`, weeks: 12, deadlineType: 'flexible' });
   add({ title: '8 周内每周运动 2 次', reason: '工作忙的人最容易先丢掉的就是运动', weeks: 8, deadlineType: 'flexible' });
   return out.slice(0, 4);
+}
+
+// 初次生成覆盖 16 周。之后按周补齐未来四周，记录已排过的边界，避免重新排入手动移出的任务。
+export function rollPlans(at = today()) {
+  let changed = false;
+  for (const g of db().goals) {
+    if (g.status !== 'active' || g.deadline < at || !g.milestones.length) continue;
+    const initial = addDays(weekStart(g.createdAt.slice(0,10)), CONCRETE_WEEKS*7-1);
+    const through = g.plannedThrough ?? initial;
+    const horizon = addDays(weekStart(at),27);
+    const end = horizon < g.deadline ? horizon : g.deadline;
+    if (through >= end) continue;
+    const start = through < at ? at : addDays(through,1);
+    const template = TEMPLATES.find(t=>t.match.test(g.title+g.why)) || GENERIC;
+    for (let ws = weekStart(start); ws <= end; ws = addDays(ws,7)) {
+      const week = g.tasks.filter(t=>weekStart(t.due)===ws);
+      let budget = g.weeklyHours - week.reduce((n,t)=>n+(t.rescheduled ? 0 : t.estimateHours),0);
+      const add = (m: Milestone, due: string, title: string, hours: number) => {
+        if (budget < 0.25 || due < start || due > end || due < m.start || due > m.end ||
+            week.some(t=>t.due===due && t.title===title)) return;
+        const estimateHours = Math.min(hours,budget);
+        const task: Task = {id:uid('t_'),goalId:g.id,milestoneId:m.id,title,due,estimateHours,status:'todo'};
+        g.tasks.push(task);
+        week.push(task);
+        budget -= estimateHours;
+      };
+      for (const m of g.milestones) {
+        for (const t of m.oneOff ?? []) if (weekStart(t.due)===ws) add(m,t.due,t.title,t.estimateHours);
+      }
+      for (const m of g.milestones) {
+        for (const t of m.weekly ?? []) add(m,addDays(ws,t.weekday-1),t.title,t.estimateHours);
+      }
+      if (week.length) continue;
+      // 老计划没有保存模型的周模板，沿用阶段匹配的任务或阶段检查点。
+      const due = [addDays(ws,2),start].sort().at(-1)!;
+      const day = due > end ? end : due;
+      const m = g.milestones.find(m=>day>=m.start && day<=m.end);
+      if (!m) continue;
+      const tasks = template.phases.find(p=>p.title===m.title)?.tasks;
+      const n = Math.floor(diffDays(day,m.start)/7);
+      add(m,day,tasks?.[n % tasks.length] ?? '推进「'+m.title+'」并记录本周成果',2);
+    }
+    g.tasks.sort((a,b)=>a.due.localeCompare(b.due));
+    g.plannedThrough = end;
+    changed = true;
+  }
+  return changed;
 }

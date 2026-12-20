@@ -298,6 +298,7 @@ export function saveSpace(l: Loaded): number {
 export function clearSpace(spaceId: string) {
   tx(sql(), () => {
     for (const t of [...ORDER].reverse()) stmt(`DELETE FROM ${t.name} WHERE space_id = ?`).run(spaceId);
+    stmt('DELETE FROM plan_changes WHERE space_id = ?').run(spaceId);
     stmt('DELETE FROM chat_drafts WHERE space_id = ?').run(spaceId);
     stmt('UPDATE spaces SET last_scan = NULL, plan_undo = NULL, updated_at = ? WHERE id = ?').run(new Date().toISOString(), spaceId);
   });

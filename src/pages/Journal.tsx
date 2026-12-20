@@ -78,6 +78,21 @@ function Chat({ onSaved }: { onSaved: () => void }) {
     loadOpening();
   }, [today, state?.habits, state?.goals]);
   const [input, setInput] = useState('');
+  const [previewId, setPreviewId] = useState<string>();
+  useEffect(() => setPreviewId(undefined), [today]);
+  const decide = async (accept: boolean) => {
+    if (!previewId || thinking) return;
+    setThinking(true);
+    setErr(null);
+    try {
+      const {reply} = await act<{reply:string}>('/plan/decision',{body:{previewId,accept}});
+      setMessages(m=>[...m,{role:'assistant',content:reply}]);
+      setPreviewId(undefined);
+    } catch (e) {
+      setErr((e as Error).message);
+      setPreviewId(undefined);
+    } finally { setThinking(false); }
+  };
   const [thinking, setThinking] = useState(false);
   const [voiceOut, setVoiceOut] = useState(false);
   const [draft, setDraft] = useState<Omit<JournalEntry, 'id'> | null>(null);
@@ -94,7 +109,9 @@ function Chat({ onSaved }: { onSaved: () => void }) {
     setThinking(true);
     setErr(null);
     try {
-      const { reply, created, error } = await api<{ reply?: string; created?: string; error?: string }>('/journal/reply', { body: { messages: next, date: today } });
+      setPreviewId(undefined);
+      const { reply, created, error, previewId } = await api<{ previewId?: string; reply?: string; created?: string; error?: string }>('/journal/reply', { body: { messages: next, date: today } });
+      setPreviewId(previewId);
       if (reply) setMessages([...next, { role: 'assistant', content: reply, at: new Date().toISOString() }]);
       if (error) setErr(error);
       if (created) {
@@ -170,10 +187,14 @@ function Chat({ onSaved }: { onSaved: () => void }) {
         ))}
         {speech.interim && <div className="bubble user interim">{speech.interim}</div>}
         {thinking && <div className="bubble assistant interim">…</div>}
+        {previewId && <div className="row">
+          <button className="btn small" disabled={thinking} onClick={()=>decide(true)}>确认调整</button>
+          <button className="btn small ghost" disabled={thinking} onClick={()=>decide(false)}>取消</button>
+        </div>}
         <div ref={endRef} />
       </div>
 
-      {userTurns >= 1 && (
+      {userTurns >= 1 && !previewId && !thinking && (
         <div className="row" style={{ justifyContent: 'center', margin: '4px 0 8px' }}>
           <AsyncButton
             className={userTurns >= 3 ? 'btn marker' : 'btn ghost small'}

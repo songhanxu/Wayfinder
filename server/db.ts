@@ -80,6 +80,8 @@ export function db(): AppState {
   return ctx().space.state;
 }
 
+export function spaceId() { return ctx().space.spaceId; }
+
 export function isDemo(): boolean {
   return ctx().space.kind === 'demo';
 }

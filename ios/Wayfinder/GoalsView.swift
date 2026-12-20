@@ -186,6 +186,23 @@ struct GoalDetailView: View {
                     if !g.why.isEmpty { Text("因为：\(g.why)") }
                 }
 
+                ForEach(g.milestones) { m in
+                    let ts = g.tasks.filter { $0.milestoneId == m.id }
+                    let cur = store.today >= m.start && store.today <= m.end
+                    Section {
+                        if ts.isEmpty { Text("推进中滚动规划").foregroundStyle(.secondary) }
+                        ForEach(ts) { t in TaskRow(task: t) }
+                    } header: {
+                        HStack(spacing: 6) {
+                            Image(systemName: store.today > m.end ? "checkmark.circle.fill" : cur ? "location.circle.fill" : "circle")
+                                .foregroundStyle(store.today > m.end || cur ? Color.wechat : .secondary)
+                            Text(m.title).textCase(nil)
+                            Spacer()
+                            Text("\(DateUtil.label(m.start))–\(DateUtil.label(m.end))")
+                        }
+                    }
+                }
+
                 if let adj = g.pendingAdjustment {
                     AdjustmentSection(goal: g, adj: adj)
                 } else if g.status == "active" {
@@ -223,23 +240,6 @@ struct GoalDetailView: View {
                             router.openPlanAdjust(goalId: g.id, goalTitle: g.title)
                         } label: {
                             Label("对这个计划有想法？和路书聊聊怎么改", systemImage: "slider.horizontal.3")
-                        }
-                    }
-                }
-
-                ForEach(g.milestones) { m in
-                    let ts = g.tasks.filter { $0.milestoneId == m.id }
-                    let cur = store.today >= m.start && store.today <= m.end
-                    Section {
-                        if ts.isEmpty { Text("推进中滚动规划").foregroundStyle(.secondary) }
-                        ForEach(ts) { t in TaskRow(task: t) }
-                    } header: {
-                        HStack(spacing: 6) {
-                            Image(systemName: store.today > m.end ? "checkmark.circle.fill" : cur ? "location.circle.fill" : "circle")
-                                .foregroundStyle(store.today > m.end || cur ? Color.wechat : .secondary)
-                            Text(m.title).textCase(nil)
-                            Spacer()
-                            Text("\(DateUtil.label(m.start))–\(DateUtil.label(m.end))")
                         }
                     }
                 }

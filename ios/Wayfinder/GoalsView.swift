@@ -156,6 +156,7 @@ struct GoalDetailView: View {
     var goalId: String
     @State private var report: Report?
     @State private var addingTask = false
+    @State private var confirmDone = false
     @State private var confirmDelete = false
 
     var body: some View {
@@ -262,12 +263,16 @@ struct GoalDetailView: View {
                 } header: { Text("阶段总结") }
 
                 Section {
-                    AsyncButton {
-                        try await store.act("/goals/\(g.id)", method: "PATCH", body: ["status": g.status == "paused" ? "active" : "paused"])
-                    } label: { Text(g.status == "paused" ? "恢复目标" : "暂停目标") }
-                    AsyncButton {
-                        try await store.act("/goals/\(g.id)", method: "PATCH", body: ["status": "done"])
-                    } label: { Text("标记达成") }
+                    if g.status == "done" {
+                        AsyncButton {
+                            try await store.act("/goals/\(g.id)", method: "PATCH", body: ["status": "active"])
+                        } label: { Text("恢复进行中") }
+                    } else {
+                        AsyncButton {
+                            try await store.act("/goals/\(g.id)", method: "PATCH", body: ["status": g.status == "paused" ? "active" : "paused"])
+                        } label: { Text(g.status == "paused" ? "恢复目标" : "暂停目标") }
+                        Button("标记达成") { confirmDone = true }
+                    }
                     Button("删除目标", role: .destructive) { confirmDelete = true }
                 }
             }
@@ -277,6 +282,15 @@ struct GoalDetailView: View {
             .toolbar { Button { addingTask = true } label: { Image(systemName: "plus") }.accessibilityLabel("添加任务") }
             .sheet(item: $report) { r in ReportSheet(report: r, goalTitle: g.title) }
             .sheet(isPresented: $addingTask) { AddTaskSheet(goalId: g.id) }
+            .confirmationDialog(
+                p.done < p.total ? "当前仅完成 \(p.done)/\(p.total) 项任务，确定提前将「\(g.title)」标记为已达成？标记后将不再出现在“今日”页。" : "将「\(g.title)」标记为已达成？",
+                isPresented: $confirmDone,
+                titleVisibility: .visible
+            ) {
+                Button("标记达成") {
+                    Task { _ = try? await store.act("/goals/\(g.id)", method: "PATCH", body: ["status": "done"]) }
+                }
+            }
             .confirmationDialog("删除目标「\(g.title)」及其所有任务和报告？", isPresented: $confirmDelete, titleVisibility: .visible) {
                 Button("删除", role: .destructive) {
                     Task {

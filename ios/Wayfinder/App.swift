@@ -47,6 +47,7 @@ struct RootView: View {
     @State private var splashGone = false
 
     private var loaded: Bool { store.state != nil || store.account?.privacyAccepted == false || store.error != nil }
+    private var readyToDismissSplash: Bool { splashPlayed && loaded }
 
     var body: some View {
         ZStack {
@@ -66,27 +67,24 @@ struct RootView: View {
                 }
             }
             if !splashGone {
-                SplashView(waiting: !loaded)
+                SplashView { splashPlayed = true }
                     .transition(.opacity)
                     .zIndex(1)
             }
         }
         .environmentObject(router)
         .task { await store.start() }
-        .task {
-            try? await Task.sleep(for: .milliseconds(reduceMotion ? 400 : 1150))
-            splashPlayed = true
-            hideSplashIfReady()
+        .task(id: readyToDismissSplash) {
+            guard readyToDismissSplash, !splashGone else { return }
+            if !reduceMotion {
+                do { try await Task.sleep(for: .milliseconds(450)) }
+                catch { return }
+            }
+            withAnimation(.easeOut(duration: reduceMotion ? 0.15 : 0.35)) { splashGone = true }
         }
-        .onChange(of: loaded) { _, _ in hideSplashIfReady() }
         .onChange(of: phase) { _, p in
             if p == .active { Task { await store.refresh() } }
         }
-    }
-
-    private func hideSplashIfReady() {
-        guard splashPlayed, loaded, !splashGone else { return }
-        withAnimation(.easeOut(duration: 0.35)) { splashGone = true }
     }
 
     private var tabs: some View {

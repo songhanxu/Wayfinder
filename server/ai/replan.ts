@@ -1,9 +1,8 @@
 // 在复盘聊天里直接改计划：挪日期、整体顺延、移出、简化、拆分。每次改动都可以“撤销”，并记进航线修正记录。
 
 import type { Adjustment, BlockReason, DiagnosisCause, Goal, Task } from '../../src/lib/types.ts';
-import { addDays, diffDays, today, weekStart, weekday } from '../../src/lib/date.ts';
+import { addDays, diffDays, today, weekday } from '../../src/lib/date.ts';
 import { db, save, uid } from '../db.ts';
-import { overlap } from '../text.ts';
 
 export type PlanOp =
   | { op: 'move'; taskId: string; due: string }
@@ -179,67 +178,4 @@ export function undoPlan(): string[] | null {
   s.meta.planUndo = undefined;
   save();
   return u.summary;
-}
-
-// ---------------- 无大模型时的规则兜底 ----------------
-
-const PLAN_VERB = /(挪|推|延|顺延|往后|改到|换到|放到|移到|调到|提前|不做了|删掉|去掉|移出|拿掉|取消|简化|减量|太难|拆)/;
-const CN: Record<string, number> = { 一: 1, 两: 2, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
-const WD: Record<string, number> = { 一: 0, 二: 1, 三: 2, 四: 3, 五: 4, 六: 5, 日: 6, 天: 6 };
-
-function parseDays(text: string): number | null {
-  const m = text.match(/(\d+|[一两二三四五六七八九十])\s*(天|周|个?星期)/);
-  if (m) {
-    const n = /\d/.test(m[1]) ? Number(m[1]) : CN[m[1]];
-    return m[2] === '天' ? n : n * 7;
-  }
-  if (/一周|一个星期/.test(text)) return 7;
-  return null;
-}
-
-/** “挪到明天/后天/周五/下周二” */
-function parseTarget(text: string, date: string): string | null {
-  const m = text.match(/(?:挪|推|改|换|放|移|调|延)(?:到|至)\s*(明天|后天|大后天|今天|(下)?(?:周|星期|礼拜)([一二三四五六日天])|周末|下周)/);
-  if (!m) return null;
-  if (m[1] === '今天') return date;
-  if (m[1] === '明天') return addDays(date, 1);
-  if (m[1] === '后天') return addDays(date, 2);
-  if (m[1] === '大后天') return addDays(date, 3);
-  const ws = weekStart(date);
-  if (m[1] === '周末') return addDays(ws, 5) >= date ? addDays(ws, 5) : addDays(ws, 12);
-  if (m[1] === '下周') return addDays(ws, 7);
-  const idx = WD[m[3]];
-  let d = addDays(ws, idx + (m[2] ? 7 : 0));
-  if (!m[2] && d < date) d = addDays(d, 7);
-  return d;
-}
-
-export function rulePlanOps(text: string, date: string): PlanOp[] {
-  if (!PLAN_VERB.test(text)) return [];
-  const tasks = adjustable(date);
-  // 提到了具体任务：按标题相似度找
-  // 每周重复的任务标题相同：同名的只取最近的一项
-  const seen = new Set<string>();
-  const named = tasks.filter((t) => {
-    if (overlap(text, t.title) < Math.max(2, Math.ceil((t.title.length - 1) * 0.3)) || seen.has(t.title)) return false;
-    seen.add(t.title);
-    return true;
-  });
-  const todayTasks = tasks.filter((t) => t.due <= date);
-  const scope = named.length ? named : /今天的?(任务|安排|计划)|今天(的)?(这个|那个)/.test(text) ? todayTasks : [];
-  const target = parseTarget(text, date);
-  const days = parseDays(text);
-
-  if (/(不做了|删掉|去掉|移出|拿掉|取消)/.test(text) && scope.length) return scope.map((t) => ({ op: 'drop', taskId: t.id }));
-  if (target && scope.length) return scope.map((t) => ({ op: 'move', taskId: t.id, due: target }));
-  if (days && scope.length) return scope.map((t) => ({ op: 'move', taskId: t.id, due: addDays(t.due, /提前/.test(text) ? -days : days) }));
-  // 没指明任务：“这周出差，计划往后推两天”→ 整体顺延
-  if (days && /(往后|推迟|延后|顺延|推|挪|延)/.test(text)) {
-    const from = /下周/.test(text) ? addDays(weekStart(date), 7) : date;
-    return [{ op: 'shift', from, days: /提前/.test(text) ? -days : days }];
-  }
-  if (target && /(计划|安排|任务|都)/.test(text)) {
-    return todayTasks.map((t) => ({ op: 'move', taskId: t.id, due: target }));
-  }
-  return [];
 }

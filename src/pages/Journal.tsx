@@ -94,13 +94,14 @@ function Chat({ onSaved }: { onSaved: () => void }) {
     setThinking(true);
     setErr(null);
     try {
-      const { reply, created } = await api<{ reply: string; created?: string }>('/journal/reply', { body: { messages: next, date: today } });
-      setMessages([...next, { role: 'assistant', content: reply, at: new Date().toISOString() }]);
+      const { reply, created, error } = await api<{ reply?: string; created?: string; error?: string }>('/journal/reply', { body: { messages: next, date: today } });
+      if (reply) setMessages([...next, { role: 'assistant', content: reply, at: new Date().toISOString() }]);
+      if (error) setErr(error);
       if (created) {
         await refresh();
         await loadOpening();
       }
-      if (voiceOut) speak(reply);
+      if (voiceOut && reply) speak(reply);
     } catch (e) {
       setErr((e as Error).message);
     } finally {

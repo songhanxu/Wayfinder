@@ -173,13 +173,14 @@ struct ReviewView: View {
         Task {
             do {
                 let r = try await store.call("/journal/reply", body: Payload(messages: messages, date: store.today), as: [String: String].self)
-                let reply = r["reply"] ?? ""
-                messages.append(ChatMessage(role: "assistant", content: reply))
+                let reply = r["reply"]
+                if let reply { messages.append(ChatMessage(role: "assistant", content: reply)) }
+                error = r["error"]
                 if r["created"] != nil {
                     await store.refresh()
                     await loadOpening()
                 }
-                if voiceOut { Speaker.shared.say(reply) }
+                if voiceOut, let reply { Speaker.shared.say(reply) }
             } catch {
                 self.error = error.localizedDescription
             }

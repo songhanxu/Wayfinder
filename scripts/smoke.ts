@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 // 冒烟测试：不启动 HTTP，直接走一遍核心闭环。运行：npm run smoke
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,29 +35,13 @@ console.log('  调整后待处理提醒：', db().insights.filter((i) => i.statu
 console.log('== 日记提取');
 const msgs = [
   { role: 'user' as const, content: '今天工作比较累，下午开会的时候和同事发生了一点分歧，晚上也没心情学习。' },
-  { role: 'assistant' as const, content: await companionReply([{ role: 'user', content: '今天工作比较累' }]) },
   { role: 'user' as const, content: '不过下班后还是精听了一篇剑桥听力，晚上一点多才睡。' },
 ];
 const e = await extractJournal(msgs);
 console.log('  ', e.summary, '| 情绪', e.mood, '压力', e.stress, e.stressSources, '| 睡眠', e.sleep, '| 任务', e.taskUpdates);
 
-console.log('== 对话中创建习惯与目标（含缺失信息追问）');
-const rHabitDirect = await companionReply([{ role: 'user', content: '帮我建一个每天吃早饭的习惯' }]);
-console.log('  直接建习惯：', rHabitDirect, '| 当前习惯：', db().habits.map((h) => h.title));
-const rHabitAsk = await companionReply([{ role: 'user', content: '帮我建一个早起的习惯' }]);
-const rHabitDone = await companionReply([
-  { role: 'user', content: '帮我建一个早起的习惯' },
-  { role: 'assistant', content: rHabitAsk },
-  { role: 'user', content: '每天早上8点' },
-]);
-console.log('  追问建习惯：', rHabitAsk, '->', rHabitDone, '| 当前习惯：', db().habits.map((h) => h.title));
-const rGoalAsk = await companionReply([{ role: 'user', content: '帮我定个考PMP的目标' }]);
-const rGoalDone = await companionReply([
-  { role: 'user', content: '帮我定个考PMP的目标' },
-  { role: 'assistant', content: rGoalAsk },
-  { role: 'user', content: '3个月，每周5小时' },
-]);
-console.log('  追问建目标：', rGoalAsk, '->', rGoalDone, '| 当前目标：', db().goals.map((g) => g.title));
+console.log('== 未配置模型时，复盘聊天报告服务不可用');
+await assert.rejects(companionReply([{ role: 'user', content: '你好' }]), /LLM not configured/);
 
 console.log('== 新目标');
 const ng = await planGoal({ title: '半年内雅思考到 7 分', deadline: addDays(today(), 180), weeklyHours: 6 }, db().profile);

@@ -200,91 +200,99 @@ test('mini program: page dependencies, guest and production server selection',as
   }
 });
 
-test('daily review keeps life stories and questions separate from check-ins', async t => {
-  let result, prompt;
-  const model = createServer(async (req,res) => {
+async function reviewModel(t, respond, options = {}) {
+  const requests = [];
+  const model = createServer(async (req, res) => {
     let body = '';
     for await (const chunk of req) body += chunk;
-    prompt = JSON.parse(body).messages[0].content;
-    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(result)}}]}));
+    const request = JSON.parse(body);
+    requests.push(request);
+    const answer = respond(request);
+    if (!answer) { res.writeHead(502).end(); return; }
+    res.end(JSON.stringify({choices:[{message:answer}],usage:{total_tokens:4}}));
   });
   model.listen(0,'127.0.0.1');
   await once(model,'listening');
   t.after(()=>model.close());
-  const {api,guest} = await start(t, {NODE_ENV:'development',AUTH_REQUIRED:'1',LLM_API_KEY:'mock',LLM_PROVIDER:'Test',
-    LLM_BASE_URL:'http://127.0.0.1:'+model.address().port, LLM_MODEL:'test-model', AI_GUEST_DAILY:'60'});
+  return {requests, ...await start(t, {NODE_ENV:'development', AUTH_REQUIRED:'1', LLM_API_KEY:'mock',
+    LLM_PROVIDER:'Test', LLM_MODEL:'test-model', LLM_BASE_URL:'http://127.0.0.1:'+model.address().port, ...options})};
+}
+
+test('review sends actual messages and native tools, then returns model text', async t => {
+  let mode = 'talk', habitId;
+  const call = (id,name,args) => ({id,type:'function',function:{name,arguments:JSON.stringify(args)}});
+  const {api,guest,requests} = await reviewModel(t, request => {
+    const last = request.messages.at(-1);
+    if (mode === 'talk') return {content:'嘿，听出你在吐槽我。'};
+    if (last.role === 'user') return {content:null,tool_calls:[call('query','get_plan',{})]};
+    if (last.tool_call_id === 'query') return {content:null,tool_calls:[
+      call('invalid','check_in',{kind:'habit',id:habitId,done:'是'}),
+      call('missing','check_in',{kind:'habit',id:'another-accounts-habit',done:true}),
+      call('write','check_in',{kind:'habit',id:habitId,done:true}),
+    ]};
+    if (mode === 'partial') return null;
+    return {content:'阅读已打卡。'};
+  }, {AI_GUEST_DAILY:'3'});
   const {token,version} = await guest();
-  const habit = await api('habits',token,{title:'每天看微信读书'});
+  ({id:habitId} = await api('habits',token,{title:'每天阅读'}));
   const date = '2026-12-19';
-  const ask = content => api('journal/reply',token,{date,messages:[
-    {role:'user',content:'今天那个梳理目标岗位也做完了'},
-    {role:'assistant',content:'已帮你记上：「梳理目标岗位并列出10个匹配岗位」完成。'},
-    {role:'user',content},
-  ]});
-  const story = '嗯今天的话我看了四个小时的书看的是那个跳着踢踏舞去上班你知道这本书吗';
-  assert.match((await ask(story)).reply,/这本书/);
+  const ask = (messages, status = 200) => api('journal/reply',token,{date,messages},'POST',status);
+  const user = content => ({role:'user',content});
+  await ask([user('我说你是猪')],403);
+  assert.equal(requests.length,0);
   await api('account/ai',token,{enabled:true,version,provider:'Test'});
-  assert.deepEqual(await ask('你用的什么模型啊'),{reply:'当前用的是 test-model。'});
-  assert.equal(prompt,undefined); // 查询配置不消耗模型调用
-  result = {reply:'那是旧版模型名称回答里的固定文案。'};
-  const followUp = await api('journal/reply',token,{date,messages:[
-    {role:'user',content:'你用的什么模型啊'},
-    {role:'assistant',content:'我是路书，当前配置的云端模型是 test-model。这条回答由路书直接提供。'},
-    {role:'user',content:'你为什么要跟我说这条答案有路数直接提供'},
-  ]});
-  assert.deepEqual(followUp,result);
-  assert.match(prompt,/旧版模板/);
-  // 即使模型主动返回操作，普通聊天也不能触发写入。
-  for (const [intent,content] of [
-    ['log','今天微信读书看了四个小时'],
-    ['log','今天的任务都做完了'],
-    ['log','昨天朋友帮我打卡'],
-    ['log','我说的是“帮我打卡”，不是让你操作'],
-    ['update_habit','我觉得这个习惯有点难'],
-    ['create_habit','我想养成每天运动的习惯'],
-    ['create_goal','帮我分析一下怎么制定目标'],
-    ['create_goal','建立目标很难'],
-    ['update_goal','目标截止日期是几号？'],
-    ['replan','这周任务太难了'],
-    ['replan','明天的计划往后推两天会怎么样？'],
-    ['replan','提前完成任务很开心'],
-    ['replan','不要帮我把今天的任务挪到明天'],
-    ['replan','撤销会影响哪些任务？'],
-  ]) {
-    result = {intent,reply:'我们聊聊吧。',habit:{title:'误改',target:'误改'},habitLogs:[{id:habit.id,done:true}]};
-    assert.deepEqual(await ask(content),{reply:result.reply},content);
-    assert.doesNotMatch(prompt,/planOps|habitLogs|create_goal|旧版模板/,content);
-  }
-  result = {intent:'update_habit',reply:'已经修改',habit:{title:'误改',target:'误改'}};
-  assert.equal((await ask('帮我给微信读书打卡')).created,undefined);
-  assert.match(prompt,/planOps/);
-  assert.equal((await api('state',token)).state.habits[0].title,habit.title);
-  result = {intent:'create_goal',goal:{title:'旧目标',weeks:5},reply:'已经创建'};
-  assert.equal((await ask('今天挺开心')).created,undefined);
-  result = {intent:'chat',reply:'你好！',habitLogs:[{id:habit.id,done:true}]};
-  assert.deepEqual(await ask('你好'),{reply:'你好！'});
-  result = {intent:'log',reply:'这本书讲的是巴菲特。',habitLogs:[{id:habit.id,done:true}]};
-  assert.deepEqual(await ask(story),{reply:result.reply});
-  await api('habits/'+habit.id+'/log',token,{date,done:true,value:'原记录'});
-  result = {intent:'log',reply:'已帮你打卡',habitLogs:[{id:habit.id,done:true}]};
-  assert.deepEqual(await ask('今天看了四小时的书'),{reply:'今天读的内容里，有没有哪一点让你特别想记下来？'});
-  result = {intent:'log',reply:'已帮你记上',habitLogs:[{id:habit.id,done:false}]};
-  assert.match((await ask(story)).reply,/这本书/);
-  assert.match((await ask('只想记录一下今天的生活')).reply,/经历/);
-  assert.match((await ask('只想记录一下今天，不用帮我打卡')).reply,/经历/);
-  const {state} = await api('state',token);
-  assert.equal(state.habits.find(h=>h.id===habit.id).logs[0].value,'原记录');
-  result = {intent:'log',reply:'已帮你打卡',habitLogs:[{id:habit.id,done:false}]};
-  const ambiguous = await ask('帮我打卡');
-  assert.match(ambiguous.reply,/哪个习惯/);
-  assert.equal(ambiguous.created,undefined);
-  result = {intent:'log',reply:'已帮你打卡',habitLogs:[{id:habit.id,done:false}]};
-  assert.equal((await ask('微信读书今天没做到，帮我打卡')).created,'1');
+  assert.deepEqual(await ask([user('你是什么模型'),{role:'assistant',content:'之前的回复'},user('我说你是猪')]),
+    {reply:'嘿，听出你在吐槽我。'});
+  assert.equal(requests[0].model,'test-model');
+  assert.deepEqual(requests[0].messages.slice(1).map(m=>m.role),['user','assistant','user']);
+  assert.equal(requests[0].messages.at(-1).content,'我说你是猪');
+  assert.equal(requests[0].tool_choice,'auto');
+  assert.equal(requests[0].response_format,undefined);
+  assert.equal(requests[0].tools.length,8);
+  mode = 'execute';
+  assert.deepEqual(await ask([user('帮我给阅读打卡')]),{reply:'阅读已打卡。',created:'1'});
+  const outputs = requests.at(-1).messages.filter(m=>m.role==='tool');
+  assert.equal(JSON.parse(outputs[0].content).habits[0].id,habitId);
+  assert.match(JSON.parse(outputs[1].content).error,/参数无效/);
+  assert.match(JSON.parse(outputs[2].content).error,/不存在/);
+  assert.equal(JSON.parse(outputs[3].content).done,true);
+  assert.equal((await api('state',token)).state.habits[0].logs[0].done,true);
+  mode = 'partial';
+  await api('habits/'+habitId+'/log',token,{date,done:null});
+  assert.deepEqual(await ask([user('再打一次卡')]),{error:'部分操作已保存，AI 暂未能生成回复。',created:'1'});
+  assert.deepEqual((await api('review/opening?date='+date,token)).messages,[user('再打一次卡')]);
+  await ask([user('额度用完了？')],429);
+  assert.equal(requests.length,7);
+});
+
+test('review creates goals with the model inside the same metered turn', async t => {
+  const deadline = new Date(Date.now()+90*86400000).toISOString().slice(0,10);
+  const {api,guest,requests} = await reviewModel(t, request => {
+    if (request.response_format) return {content:JSON.stringify({
+      feasibility:{score:80,verdict:'可行',strengths:[],gaps:[],risks:[]},keywords:['阅读'],milestones:[],
+    })};
+    if (request.messages.at(-1).role === 'tool') return {content:'目标已创建。'};
+    return {content:null,tool_calls:[{id:'goal',type:'function',function:{name:'create_goal',arguments:JSON.stringify({
+      title:'读完一本书',deadline,deadlineType:'flexible',weeklyHours:3,
+    })}}]};
+  }, {AI_GUEST_DAILY:'1'});
+  const {token,version} = await guest();
+  await api('account/ai',token,{enabled:true,version,provider:'Test'});
+  const messages = [{role:'user',content:`帮我建个读书目标，每周三小时，${deadline}前读完一本书`}];
+  const {reply,created} = await api('journal/reply',token,{messages});
+  assert.equal(reply,'目标已创建。');
+  assert.equal(created,'1');
+  assert.equal(requests.length,3);
+  assert.equal(requests[1].response_format.type,'json_object');
+  assert.equal((await api('state',token)).state.goals[0].title,'读完一本书');
 });
 
 test('review restores saved messages, subsequent replies and legacy chats without duplication', async t => {
-  const {api,guest} = await start(t);
-  const {token} = await guest();
+  const {api,guest} = await reviewModel(t, request => ({
+    content: request.response_format ? '{}' : '接着说吧。',
+  }), {AI_GUEST_DAILY:'30'});
+  const {token,version} = await guest();
+  await api('account/ai',token,{enabled:true,version,provider:'Test'});
   const date = '2026-12-19';
   const history = async () => (await api('review/opening?date='+date,token)).messages;
   const send = async messages => {
@@ -321,49 +329,12 @@ test('review restores saved messages, subsequent replies and legacy chats withou
   assert.deepEqual(await history(),full.slice(-80));
 });
 
-test('review fallback never turns assistant prompts or stale topics into creation requests', async t => {
+test('offline review preserves the message and reports AI unavailable', async t => {
   const {api,guest} = await start(t);
   const {token} = await guest();
-  const user = content => ({role:'user',content});
-  const assistant = content => ({role:'assistant',content});
-  const messages = [
-    user('今天那个梳理目标岗位也做完了'),assistant('已帮你记上。'),
-    user('我看了四小时的书'),assistant('想帮你打卡。'),
-    user('我消息记录怎么没了'),assistant('我们可以接着聊。'),
-  ];
-  const ask = (text,history=messages) => api('journal/reply',token,{messages:[...history,user(text)]});
-  assert.deepEqual(await ask('你说句话'),{reply:'我在呢。很高兴见到你！'});
-  messages.push(user('你说句话'),assistant('嗯，我记下了。昨晚大概几点睡的？今晚打算几点休息？'));
-  assert.match((await ask('我让你说句话你记下啥了')).reply,/不需要打卡/);
-  messages.push(user('我让你说句话你记下啥了'),assistant('我在这儿呢。'));
-  assert.match((await ask('你是谁呀')).reply,/我是路书/);
-  messages.push(user('你是谁呀'),assistant('我是路书。'));
-  assert.deepEqual(await ask('你用的什么模型啊'),{reply:'当前对话使用路书的本地规则，云端模型暂未启用或不可用。'});
-  for (const text of ['你好','今天挺开心','这个问题怎么解决？','明年3月','每周5小时']) {
-    const r = await ask(text);
-    assert.equal(r.created,undefined);
-    assert.doesNotMatch(r.reply,/梳理目标岗位|计划在什么时候|几点睡|我记下了|明天只能/);
-  }
-  const reading = await api('habits',token,{title:'每天微信读书'});
-  const old = [user('帮我建立阅读习惯'),assistant('已经帮你建好习惯。如果想定个具体触发场景或标准，随时告诉我。')];
-  for (const text of ['下班后散步真舒服','今天微信读书看了半小时','帮我记录一下今天的生活','都做完了','别帮我打卡']) {
-    assert.equal((await ask(text,old)).created,undefined,text);
-  }
-  assert.equal((await ask('帮我给微信读书打卡')).created,'1');
-  const saved = (await api('state',token)).state.habits.find(h=>h.id===reading.id);
-  assert.equal(saved.target,'');
-  assert.equal(saved.logs[0].done,true);
-  const startGoal = '帮我定个考PMP的目标';
-  const prompt = (await ask(startGoal)).reply;
-  assert.match(prompt,/什么时候前完成/);
-  const pending = [...messages,user(startGoal),assistant(prompt)];
-  assert.doesNotMatch((await ask('今天看了四小时的书',pending)).reply,/PMP|期限|什么时候前完成/);
-  assert.equal((await ask('3个月',[...pending,user('算了'),assistant('好的')])).created,undefined);
-  assert.equal((await ask('3个月，每周5小时',pending)).created,'1');
-  const habit = '帮我建一个早起的习惯';
-  const time = (await ask(habit)).reply;
-  assert.equal((await ask('每天早上8点',[user(habit),assistant(time)])).created,'1');
-  const {state} = await api('state',token);
-  assert.deepEqual(state.goals.map(g=>g.title),['考PMP']);
-  assert.equal(state.habits.length,2);
+  const messages = [{role:'user',content:'你是谁'}];
+  const date = '2026-12-19';
+  const failure = await api('journal/reply',token,{messages,date},'POST',503);
+  assert.match(failure.error,/AI/);
+  assert.deepEqual((await api('review/opening?date='+date,token)).messages,messages);
 });

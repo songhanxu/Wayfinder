@@ -2,7 +2,7 @@
 
 import type { Goal, Milestone, Task, Feasibility, Profile } from '../../src/lib/types.ts';
 import { addDays, diffDays, parse, today, weekStart } from '../../src/lib/date.ts';
-import { chatJSON } from '../llm.ts';
+import { chatJSON, type GenerateJSON } from '../llm.ts';
 import { db, uid, now, userContext } from '../db.ts';
 import { clamp, overlap } from '../text.ts';
 
@@ -201,10 +201,10 @@ interface LLMPlan {
   milestones: { title: string; start: string; end: string; weekly: LLMWeekly[]; oneOff?: { title: string; due: string; estimateHours: number }[] }[];
 }
 
-export async function planGoal(input: GoalInput, profile: Profile): Promise<Goal> {
+export async function planGoal(input: GoalInput, profile: Profile, generateJSON: GenerateJSON = chatJSON): Promise<Goal> {
   const base = buildFallback(input, profile);
   const start = today();
-  const llm = await chatJSON<LLMPlan>(
+  const llm = await generateJSON<LLMPlan>(
     `你是一位务实的备考与目标教练，用户是一边上班一边准备这个目标的人。根据用户背景分析目标的可行性，并把目标拆解成阶段和每周的固定安排。
 要求：
 - feasibility.score 为 0-100 的整数，verdict 一句话结论（30 字以内）；strengths/gaps/risks 各 2-4 条，必须结合用户的真实背景，不要空话。

@@ -58,7 +58,8 @@ Page({
     this.scrollEnd();
     try {
       const r = await app.call('/journal/reply', { messages, date: app.globalData.today });
-      this.setData({ messages: messages.concat({ role: 'assistant', content: r.reply }) });
+      if (r.reply) this.setData({ messages: messages.concat({ role: 'assistant', content: r.reply }) });
+      if (r.error) this.setData({ error: r.error });
       if (r.created) {
         await app.refresh();
         this.loadOpening();

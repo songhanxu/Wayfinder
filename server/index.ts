@@ -477,8 +477,21 @@ route('POST', '/api/journal/reply', async ({ body }) => {
   const incoming = messagesOf(body.messages, REVIEW_HISTORY_LIMIT);
   // 聊天里可能新建了目标/习惯，或者直接打了卡：有变化时告诉客户端刷新
   const snapshot = () => JSON.stringify([s.goals.map((g) => [g.id, g.title, g.why, g.deadline, g.weeklyHours, g.tasks.map((t) => [t.status, t.reason, t.due, t.title, t.rescheduled, t.estimateHours])]), s.habits.map((h) => [h.id, h.title, h.cue, h.target, h.logs.length, h.logs.at(-1)])]);
+  if (incoming.at(-1)?.role !== 'user' || !incoming.at(-1)?.content.trim()) throw new HttpError(400, '请输入消息');
+  saveChatDraft(date, incoming);
+  const ai = aiStatus(currentUserId());
+  if (!ai.aiAvailable) throw new HttpError(503, '云端 AI 暂未配置');
+  if (!ai.aiConsent) throw new HttpError(403, '请在账号设置中开启云端 AI');
+  if (!ai.enabled) throw new HttpError(429, '云端 AI 额度已用完');
   const snap = snapshot();
-  const reply = await companionReply(incoming.slice(-40), date);
+  let reply: string;
+  try {
+    reply = await companionReply(incoming.slice(-40), date);
+  } catch (error) {
+    console.warn('[review] 生成回复失败', error instanceof Error ? error.name : 'Error');
+    if (snapshot() !== snap) return { error: '部分操作已保存，AI 暂未能生成回复。', created: '1' };
+    throw new HttpError(503, '云端 AI 暂时无法回复');
+  }
   saveChatDraft(date, [...incoming, { role: 'assistant', content: reply }]);
   const nextSnap = snapshot();
   return { reply, ...(snap !== nextSnap ? { created: '1' } : {}) };
@@ -783,7 +796,7 @@ const server = createServer(async (req, res) => {
     const e = err as Error & { status?: number };
     const status = e.status || (/不存在/.test(e.message) ? 404 : 500);
     if (status >= 500) console.error('请求处理失败', status, e.name);
-    send(res, status, { error: status >= 500 && production ? '服务暂不可用，请稍后再试' : e.message });
+    send(res, status, { error: status >= 500 && production && !(err instanceof HttpError) ? '服务暂不可用，请稍后再试' : e.message });
   }
 });
 const bootstrappedAdmin = bootstrapPasswordAccount(process.env.ADMIN_USERNAME, process.env.ADMIN_PASSWORD);

@@ -35,6 +35,18 @@ final class Router: ObservableObject {
     }
     @Published var goalPath: [String] = []
     @Published var startChat = false
+    @Published var planAdjustRequest: PlanAdjustRequest?
+
+    struct PlanAdjustRequest: Equatable {
+        let id = UUID()
+        let goalId: String
+        let goalTitle: String
+    }
+
+    func openPlanAdjust(goalId: String, goalTitle: String) {
+        planAdjustRequest = PlanAdjustRequest(goalId: goalId, goalTitle: goalTitle)
+        tab = .review
+    }
 }
 
 struct RootView: View {

@@ -191,12 +191,17 @@ struct GoalDetailView: View {
                 } else if g.status == "active" {
                     Section {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(missed > 0 ? "有 \(missed) 项任务没跟上" : "计划进行顺利").font(.headline)
-                            Text(missed > 0 ? "我会结合你的生活记录分析原因，再提出调整方案" : "如果觉得节奏不合适，也可以主动调整").font(.subheadline).foregroundStyle(.secondary)
+                            Text(missed > 0 ? "有 \(missed) 项任务没跟上" : "觉得计划不太顺手？").font(.headline)
+                            Text(missed > 0 ? "可以让路书自动分析原因，也可以直接对话告诉我想怎么调" : "可以直接和路书对话，随时增删、拆分或挪动任务节奏").font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Button {
+                            router.openPlanAdjust(goalId: g.id, goalTitle: g.title)
+                        } label: {
+                            Label("和路书对话调整计划", systemImage: "bubble.left.and.text.bubble.right")
                         }
                         AsyncButton {
                             try await store.act("/goals/\(g.id)/diagnose")
-                        } label: { Label("分析原因并调整计划", systemImage: "wand.and.stars") }
+                        } label: { Label("分析原因并生成调整建议", systemImage: "wand.and.stars") }
                     }
                 }
 
@@ -213,6 +218,13 @@ struct GoalDetailView: View {
                     feas("有利条件", g.feasibility.strengths)
                     feas("需要补足", g.feasibility.gaps)
                     feas("风险", g.feasibility.risks)
+                    if g.status == "active" {
+                        Button {
+                            router.openPlanAdjust(goalId: g.id, goalTitle: g.title)
+                        } label: {
+                            Label("对这个计划有想法？和路书聊聊怎么改", systemImage: "slider.horizontal.3")
+                        }
+                    }
                 }
 
                 ForEach(g.milestones) { m in

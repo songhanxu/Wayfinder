@@ -7,6 +7,7 @@ private let fallbackOpening = "今天过得怎么样？可以随便说说，发�
 
 struct ReviewView: View {
     @EnvironmentObject var store: Store
+    @EnvironmentObject var router: Router
     @StateObject private var speech = SpeechRecognizer()
     @State private var messages = [ChatMessage(role: "assistant", content: fallbackOpening)]
     @State private var opening: ReviewOpening?
@@ -16,6 +17,7 @@ struct ReviewView: View {
     @State private var voiceOut = false
     @State private var draft: JournalDraft?
     @State private var error: String?
+    @State private var adjustingGoalTitle: String?
 
     private var userTurns: Int { messages.filter { $0.role == "user" }.count }
 
@@ -86,7 +88,11 @@ struct ReviewView: View {
                     }
                 }
             }
-            .task { await loadOpening() }
+            .task {
+                await loadOpening()
+                consumePlanAdjustRequest()
+            }
+            .onChange(of: router.planAdjustRequest) { _, _ in consumePlanAdjustRequest() }
             .onChange(of: store.today) { _, _ in
                 draft = nil
                 wrapUp = nil
@@ -159,7 +165,66 @@ struct ReviewView: View {
     }
 
     private var composer: some View {
-        ChatComposer(placeholder: "说说今天…", input: $input, busy: thinking, speech: speech) { send($0) }
+        VStack(spacing: 8) {
+            if let title = adjustingGoalTitle {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "slider.horizontal.3").font(.caption).foregroundStyle(Color.wechatInk)
+                        Text("正在调整「\(title)」").font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
+                        Spacer()
+                        Button { adjustingGoalTitle = nil } label: {
+                            Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.tertiary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(planQuickPrompts, id: \.self) { prompt in
+                                Button {
+                                    adjustingGoalTitle = nil
+                                    send(prompt)
+                                } label: {
+                                    Text(prompt)
+                                        .font(.caption)
+                                        .foregroundStyle(.primary)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(Color.chatCard, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(thinking)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                    }
+                }
+                .padding(.top, 6)
+            }
+            ChatComposer(placeholder: adjustingGoalTitle != nil ? "告诉我你想怎么调整计划…" : "说说今天…", input: $input, busy: thinking, speech: speech) {
+                adjustingGoalTitle = nil
+                send($0)
+            }
+        }
+    }
+
+    private var planQuickPrompts: [String] {
+        [
+            "这周任务有点紧，帮我往后顺延两天",
+            "把难度高的任务拆小一点",
+            "想调整每周投入时间",
+            "帮我看看哪些任务可以精简",
+        ]
+    }
+
+    private func consumePlanAdjustRequest() {
+        guard let req = router.planAdjustRequest else { return }
+        router.planAdjustRequest = nil
+        adjustingGoalTitle = req.goalTitle
+        let prompt = "好的，我们一起来调整「\(req.goalTitle)」的计划。你可以直接告诉我哪里不太合适——比如某几天没空想挪一下、任务太密想精简或拆小、或者想修改每周投入和截止日期。"
+        if messages.last?.content != prompt {
+            messages.append(ChatMessage(role: "assistant", content: prompt))
+        }
     }
 
     private func send(_ text: String) {

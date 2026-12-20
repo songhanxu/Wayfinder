@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// 开屏：和 App 图标同一套图形——微信绿底上，一条白色路线自己画出来，终点和“路书”随路线淡入。
-/// 系统启动屏与动画首帧共用路线底图，避免冷启动时只显示背景色。
+/// 系统启动屏仅显示同色背景，路线在进入前台后从零开始绘制。
 struct SplashView: View {
     let onFinished: () -> Void
 
@@ -9,19 +9,17 @@ struct SplashView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var started = false
     @State private var drawn: CGFloat = 0
-    @State private var dotIn = false
     @State private var textIn = false
 
     var body: some View {
         ZStack {
             Color("LaunchBackground")
             // 160 × 240 的居中画布。路线从 (16, 16) 开始，文字高度不影响图形位置。
-            Image("LaunchRoute")
-                .overlay(alignment: .topLeading) {
-                    RouteMark(drawn: drawn, dotIn: dotIn)
-                        .frame(width: 132, height: 96)
-                        .offset(x: 16, y: 16)
-                }
+            RouteMark(drawn: drawn)
+                .frame(width: 132, height: 96)
+                .padding(.top, 16)
+                .padding(.leading, 16)
+                .frame(width: 160, height: 240, alignment: .topLeading)
             VStack(spacing: 6) {
                 Text("路书")
                     .font(.system(size: 30, weight: .semibold))
@@ -48,14 +46,12 @@ struct SplashView: View {
     private func play() {
         guard !reduceMotion else {
             drawn = 1
-            dotIn = true
             textIn = true
             onFinished()
             return
         }
 
-        withAnimation(.easeInOut(duration: 0.9)) { drawn = 1 }
-        withAnimation(.easeOut(duration: 0.25).delay(0.75)) { dotIn = true }
+        withAnimation(.easeOut(duration: 0.9)) { drawn = 1 }
         withAnimation(.easeOut(duration: 0.4).delay(0.6), completionCriteria: .logicallyComplete) {
             textIn = true
         } completion: {
@@ -65,9 +61,12 @@ struct SplashView: View {
 }
 
 /// 图标里的路线和终点。坐标取自 1024×1024 的 App 图标，按包围盒归一化
-private struct RouteMark: View {
+private struct RouteMark: View, Animatable {
     var drawn: CGFloat
-    var dotIn: Bool
+    var animatableData: CGFloat {
+        get { drawn }
+        set { drawn = newValue }
+    }
 
     // 图标坐标（左上角为原点）：折线四个点 + 终点圆心
     private static let points: [CGPoint] = [CGPoint(x: 230, y: 694), CGPoint(x: 420, y: 464), CGPoint(x: 560, y: 574), CGPoint(x: 750, y: 334)]
@@ -85,13 +84,13 @@ private struct RouteMark: View {
                 Path { p in
                     p.addLines(Self.points.map(map))
                 }
-                .trim(from: 0, to: drawn)
+                .trimmedPath(from: 0, to: max(0, min(1, drawn)))
                 .stroke(.white, style: StrokeStyle(lineWidth: line, lineCap: .round, lineJoin: .round))
 
                 Circle()
                     .fill(.white)
                     .frame(width: r * 2, height: r * 2)
-                    .opacity(dotIn ? 1 : 0)
+                    .opacity(max(0, min(1, (drawn - 0.96) / 0.04)))
                     .position(c)
             }
         }

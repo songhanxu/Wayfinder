@@ -2,7 +2,8 @@
 // 诊断原因并提出调整方案，由用户确认后执行。所有结论都附带可追溯的证据。
 
 import type { Adjustment, DiagnosisCause, Goal, Habit, HabitRedesign, Insight, JournalEntry, Report, Task } from '../../src/lib/types.ts';
-import { addDays, diffDays, label, today, weekStart } from '../../src/lib/date.ts';
+import { dailyLimit, due, scheduledFindings } from './schedule.ts';
+import { addDays, diffDays, fmt, label, today, weekStart } from '../../src/lib/date.ts';
 import { chatJSON } from '../llm.ts';
 import { db, now, uid, userContext } from '../db.ts';
 import { bedMinutes, clamp, countHits } from '../text.ts';
@@ -29,13 +30,18 @@ function weeklyRates(g: Goal, weeks: number, at = today()) {
 
 // ---------------- 扫描 ----------------
 
-export function scan(): Insight[] {
+export function catchUp(clock=new Date()) {
+  const s=db();
+  return s.profile.permissions.proactive && due(s.meta.lastScan,clock) ? scan(clock) : [];
+}
+
+export function scan(clock=new Date()): Insight[] {
   const s = db();
   if (!s.profile.permissions.proactive) {
     for (const i of s.insights) if (i.status==='new') i.status='expired';
     return [];
   }
-  const at = today();
+  const at = fmt(clock);
   const found: Omit<Insight, 'id' | 'createdAt' | 'status'>[] = [];
 
   for (const g of s.goals.filter((x) => x.status === 'active')) {
@@ -168,19 +174,6 @@ export function scan(): Insight[] {
       });
     }
 
-    // 6) 很久没记录
-    const last = s.journals.map((j) => j.date).sort().pop();
-    if (s.journals.length && last && diffDays(at, last) >= 3) {
-      found.push({
-        key: 'nudge:journal',
-        kind: 'nudge',
-        severity: 'info',
-        title: `已经 ${diffDays(at, last)} 天没聊了`,
-        body: '花几分钟说说这几天的情况吧，我会帮你同步目标进度。',
-        evidence: [`上次记录：${label(last)}`],
-        action: { type: 'journal', label: '开始今日复盘' },
-      });
-    }
   }
 
   // 7) 习惯连续失败
@@ -200,7 +193,21 @@ export function scan(): Insight[] {
     }
   }
 
-  return merge(found, at);
+  const scheduled=scheduledFindings(s,clock);
+  // 严重风险优先，晚间优先周评和复盘，白天优先具体目标的调整建议。
+  // 同一目标的周评和进度风险合并，保留原来的试排依据。
+  for (const item of scheduled.filter(i=>i.key.startsWith('weekly:'))) {
+    const risk=found.find(i=>i.action?.type==='replan' && i.action.targetId===item.action?.targetId);
+    if (risk) {
+      item.evidence.push(...risk.evidence);
+      item.severity=risk.severity;
+      found.splice(found.indexOf(risk),1);
+    }
+  }
+  const candidates=clock.getHours()>=21 ? [...scheduled,...found] : [...found,...scheduled];
+  const priority={alert:0,warn:1,info:2};
+  candidates.sort((a,b)=>priority[a.severity]-priority[b.severity]);
+  return merge(candidates, clock);
 }
 
 /** 用户处理或忽略过的提醒，7 天内不再重复出现 */
@@ -214,25 +221,36 @@ const KEEP_DAYS = 30;
  * - 用户刚处理或忽略过：冷却期内不再出现
  * - 条件已不成立：自动收起（expired）
  */
-function merge(found: Omit<Insight, 'id' | 'createdAt' | 'status'>[], at: string): Insight[] {
+function merge(found: Omit<Insight, 'id' | 'createdAt' | 'status'>[], clock:Date): Insight[] {
   const s = db();
-  const stamp = now();
-  const byKey = new Map(s.insights.map((i) => [i.key, i]));
-  const foundKeys = new Set(found.map((f) => f.key));
+  const stamp = now(clock), at=fmt(clock);
+  const group=(i:Pick<Insight,'key'|'action'>)=>i.action?.type==='replan' && i.action.targetId
+    ? 'replan:'+i.action.targetId : i.key;
+  const existing=new Map(s.insights.filter(i=>i.status==='new').map(i=>[group(i),i]));
+  const blocked=new Set(s.insights.filter(i=>['dismissed','done'].includes(i.status)
+    && clock.getTime()-Date.parse(i.updatedAt || i.createdAt)<COOLDOWN_DAYS*86400000).map(group));
+  const hasRisk=found.some(c=>c.action?.type==='replan');
+  const handled=new Set<string>();
+  const kept=new Set<string>();
   const fresh: Insight[] = [];
+  const used=s.insights.filter(i=>i.createdAt.slice(0,10)===at).length;
   for (const f of found) {
-    const old = byKey.get(f.key);
+    const key=group(f);
+    if (handled.has(key) || blocked.has(key)) continue;
+    if (f.key==='schedule:load' && hasRisk) continue;
+    handled.add(key);
+    const old=existing.get(key);
     if (old?.status === 'new') {
-      Object.assign(old, f, { updatedAt: stamp });
+      kept.add(old.id);
+      Object.assign(old, f, { action:f.action, updatedAt: stamp });
       continue;
     }
-    if (old && diffDays(at, (old.updatedAt || old.createdAt).slice(0, 10)) < COOLDOWN_DAYS) continue;
+    if (used+fresh.length>=dailyLimit(clock)) continue;
     const item: Insight = { ...f, id: uid('i_'), createdAt: stamp, updatedAt: stamp, status: 'new' };
-    if (old) s.insights = s.insights.filter((i) => i !== old);
     fresh.push(item);
   }
   for (const i of s.insights) {
-    if (i.status === 'new' && !foundKeys.has(i.key)) Object.assign(i, { status: 'expired', updatedAt: stamp });
+    if (i.status === 'new' && !kept.has(i.id)) Object.assign(i, { status: 'expired', updatedAt: stamp });
   }
   s.insights = [...fresh, ...s.insights].filter((i) => i.status === 'new' || diffDays(at, (i.updatedAt || i.createdAt).slice(0, 10)) < KEEP_DAYS);
   s.meta.lastScan = stamp;

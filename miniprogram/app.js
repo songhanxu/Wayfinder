@@ -31,10 +31,6 @@ App({
   async boot() {
     this.clearSession();
     await this.refresh();
-    if (this.globalData.state && !this.globalData.error) {
-      try { await request('/insights/scan', { method: 'POST' }); } catch (e) {}
-      await this.refresh();
-    }
     this.globalData.booted = true;
     return this.globalData;
   },

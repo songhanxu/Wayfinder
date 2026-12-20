@@ -94,7 +94,7 @@ export default function Profile({ nav }: { nav: Nav }) {
         {([
           ['useJournal', '读取生活记录', '用于发现规律、诊断计划落后的原因'],
           ['useFinance', '使用财务数据', '用于人生模拟和目标可行性分析'],
-          ['proactive', '主动提醒', '发现进度落后或异常规律时主动告诉你'],
+          ['proactive', '主动提醒', '每天最多 2 条，22:00 至次日 8:00 静默，忽略后 7 天内不再提醒同一问题'],
         ] as [keyof P['permissions'], string, string][]).map(([k, t, d]) => (
           <div key={k} className="mem">
             <div className="grow"><div>{t}</div><div className="faint">{d}</div></div>

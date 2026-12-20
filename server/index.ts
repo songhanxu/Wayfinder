@@ -19,7 +19,8 @@ import { llmInfo } from './llm.ts';
 import { goalProgress, planGoal, suggestGoals } from './ai/goal.ts';
 import { applyJournal, companionReply, extractJournal, lightenTomorrow, newJournalId, reviewOpening, reviewWrapUp, setTaskReason } from './ai/journal.ts';
 import { applyPattern, findPatterns, goalFactors } from './ai/patterns.ts';
-import { applyRedesign, diagnose, makeReport, redesignHabit, resolveAdjustment, scan, setInsightStatus } from './ai/agent.ts';
+import { nextRun } from './ai/schedule.ts';
+import { catchUp, applyRedesign, diagnose, makeReport, redesignHabit, resolveAdjustment, scan, setInsightStatus } from './ai/agent.ts';
 import { coachReply, evaluate } from './ai/coach.ts';
 import { simulate } from './ai/simulate.ts';
 import { demoState } from './seed.ts';
@@ -94,6 +95,7 @@ function goalOf(id: string) {
 
 route('GET', '/api/state', () => {
   rollPlans();
+  catchUp();
   const enabled = aiStatus(currentUserId()).enabled;
   return { state: db(), llm: { enabled, model: enabled ? llmInfo.model : null }, today: today(), demo: isDemo() };
 });
@@ -363,6 +365,7 @@ route('POST', '/api/goals', async ({ body }) => {
   const deadlineType = body.deadlineType === 'fixed' || body.deadlineType === 'flexible' ? body.deadlineType : undefined;
   const goal = await planGoal({ title, why: str(body.why, 500), deadline: body.deadline, deadlineType, weeklyHours: Number(body.weeklyHours) || undefined }, db().profile);
   db().goals.unshift(goal);
+  scan();
   save();
   return goal;
 });
@@ -373,7 +376,10 @@ route('DELETE', '/api/goals/:id', ({ params }) => {
   sql().prepare("DELETE FROM plan_changes WHERE space_id=? AND EXISTS (SELECT 1 FROM json_each(payload,'$.before') WHERE json_extract(value,'$.id')=?)").run(spaceId(),params.id);
   s.goals = s.goals.filter((g) => g.id !== params.id);
   s.reports = s.reports.filter((r) => r.goalId !== params.id);
-  s.insights = s.insights.filter((i) => i.action?.targetId !== params.id);
+  // 删除目标时清掉提醒中的内容，保留当天已用的提醒名额。
+  for (const i of s.insights) if (i.action?.targetId===params.id)
+    Object.assign(i,{status:'expired',key:'removed:'+i.id,action:undefined,title:'',body:'',evidence:[]});
+  scan();
   save();
   return { ok: true };
 });
@@ -382,6 +388,7 @@ route('PATCH', '/api/goals/:id', ({ params, body }) => {
   const g = goalOf(params.id);
   if (['active', 'paused', 'done'].includes(body.status)) g.status = body.status;
   if (body.deadlineType === 'fixed' || body.deadlineType === 'flexible') g.deadlineType = body.deadlineType;
+  scan();
   save();
   return g;
 });
@@ -410,6 +417,7 @@ route('POST', '/api/goals/:id/tasks', ({ params, body }) => {
   const m = g.milestones.find((x) => due >= x.start && due <= x.end) || g.milestones[g.milestones.length - 1];
   g.tasks.push({ id: uid('t_'), goalId: g.id, milestoneId: m?.id || '', title, due, estimateHours: Number(body.estimateHours) || 1, status: 'todo' });
   g.tasks.sort((a, b) => a.due.localeCompare(b.due));
+  scan();
   save();
   return g;
 });
@@ -463,12 +471,14 @@ route('GET', '/api/patterns', () => findPatterns());
 
 route('POST', '/api/review/lighten', ({ body }) => {
   const r = lightenTomorrow(Array.isArray(body.taskIds) ? body.taskIds.map((x: unknown) => str(x, 40)) : []);
+  scan();
   save();
   return r;
 });
 
 route('POST', '/api/patterns/:id/apply', ({ params }) => {
   const r = applyPattern(params.id);
+  scan();
   save();
   return r;
 });
@@ -575,6 +585,7 @@ route('DELETE', '/api/journal/:id', ({ params }) => {
   for (const g of s.goals) for (const t of g.tasks) if (t.evidence === params.id) t.evidence = undefined;
   // 删除复盘时，一并撤回它识别出的习惯打卡
   for (const h of s.habits) h.logs = h.logs.filter((l) => l.journalId !== params.id);
+  scan();
   save();
   return { ok: true };
 });
@@ -639,6 +650,7 @@ route('POST', '/api/habits/:id/log', ({ params, body }) => {
 
 route('POST', '/api/habits/:id/redesign/apply', ({ params }) => {
   const h = applyRedesign(params.id);
+  scan();
   save();
   return h;
 });
@@ -655,12 +667,14 @@ route('PATCH', '/api/habits/:id', ({ params, body }) => {
   if (body.title) h.title = str(body.title, 100);
   if (body.cue !== undefined) h.cue = str(body.cue, 100);
   if (body.target !== undefined) h.target = str(body.target, 100);
+  scan();
   save();
   return h;
 });
 
 route('DELETE', '/api/habits/:id', ({ params }) => {
   db().habits = db().habits.filter((h) => h.id !== params.id);
+  scan();
   save();
   return { ok: true };
 });
@@ -668,7 +682,7 @@ route('DELETE', '/api/habits/:id', ({ params }) => {
 // ---------- 主动提醒 ----------
 
 route('POST', '/api/insights/scan', () => {
-  const fresh = scan();
+  const fresh = catchUp();
   save();
   return { insights: fresh };
 });
@@ -853,20 +867,33 @@ server.listen(PORT, host, () => {
   console.log(`[life-copilot] API 运行在 http://${host}:${(server.address() as {port:number}).port}  大模型：${llmInfo.enabled ? llmInfo.model : '未配置（使用本地规则引擎）'}  数据库：${DB_FILE}`);
 });
 
-// 主动式 Agent：每小时自动扫描一次，发现值得关注的问题
-setInterval(() => {
+// 仅在本地 08:00 和 21:00 唤醒。错过时由读取状态补查，不重放旧提醒。
+function scheduleChecks() {
+  const clock=new Date();
+  setTimeout(()=>{
+    scheduleChecks();
+    runChecks();
+  }, nextRun(clock).getTime()-clock.getTime()).unref();
+}
+scheduleChecks();
+
+function runChecks() {
   for (const id of listActiveUserIds()) {
     try {
       withUser(id, () => {
         if (AUTH_REQUIRED && !getUser(id)?.privacyAcceptedAt) return;
         rollPlans();
-        scan();
+        catchUp();
         save();
       });
     } catch (e) {
       console.error('[scan]', id, e);
     }
   }
+}
+
+// 会话、预览与额度清理不扫描用户数据。
+setInterval(() => {
   purgeExpired();
   sql().prepare('DELETE FROM plan_changes WHERE applied IS NULL AND created<?').run(Date.now()-1800000);
   sql().exec("DELETE FROM ai_usage WHERE day < date('now','-30 days')");

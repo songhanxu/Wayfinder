@@ -520,16 +520,21 @@ test('memory tools require explicit instruction, recall older matches and honor 
 });
 
 test('proactive preview respects opt-out and dismissal without changing the goal or using the cloud',async t=>{
-  const {api,guest,requests}=await reviewModel(t,()=>null);
+  // 在测试服务内将当前小时设为中午，不依赖 CI 运行时段。
+  const offset=new Date().getUTCHours()-12;
+  const TZ='Etc/GMT'+(offset>0?'+':'')+offset;
+  const {api,guest,requests}=await reviewModel(t,()=>null,{TZ});
   const {token,version}=await guest();
-  const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
+  const day=n=>new Date(Date.now()-offset*3600000+n*86400000).toISOString().slice(0,10);
+  await api('profile',token,{permissions:{proactive:false}},'PUT');
   const g=await api('goals',token,{title:'学习',deadline:day(90),weeklyHours:6});
   for(let i=1;i<=4;i++) await api('goals/'+g.id+'/tasks',token,{title:'练习'+i,due:day(-i),estimateHours:2});
   const state=async()=>(await api('state',token)).state;
   const before=(await state()).goals;
   await api('account/ai',token,{enabled:true,version,provider:'Test'});
   const scan=async()=>(await api('insights/scan',token,{})).insights;
-  const item=(await scan()).find(i=>i.key.startsWith('progress:'));
+  await api('profile',token,{permissions:{proactive:true}},'PUT');
+  const item=(await state()).insights.find(i=>i.action?.targetId===g.id && i.status==='new');
   assert.ok(item.evidence.some(line=>line.includes('试排预览')));
   assert.equal((await scan()).length,0);
   assert.deepEqual((await state()).goals,before);
@@ -591,4 +596,83 @@ test('explicit memory works without a provider and is isolated by account',async
   assert.match(r.reply,/已记住/);
   assert.equal((await api('state',user.token)).state.memory[0].content,'周末想休息');
   assert.equal((await api('state',other.token)).state.memory.length,0);
+});
+
+test('local schedule wakes twice and only catches up inside the active window',async()=>{
+  const {nextRun,due,dailyLimit}=await import('../server/ai/schedule.ts');
+  const clock=(day,hour,minute=0)=>new Date(2026,11,day,hour,minute);
+  for (const [at,next] of [[clock(20,7,59),clock(20,8)],[clock(20,8),clock(20,21)],
+      [clock(20,20,59),clock(20,21)],[clock(20,21),clock(21,8)],[clock(31,23),clock(32,8)]]) {
+    assert.equal(+nextRun(at),+next);
+  }
+  assert.deepEqual([0,7,8,20,21,22,23].map(h=>dailyLimit(clock(20,h))),[0,0,1,1,2,0,0]);
+  assert.equal(due(undefined,clock(20,7)),false);
+  assert.equal(due(clock(20,8).toISOString(),clock(20,15)),false);
+  assert.equal(due(clock(20,8).toISOString(),clock(20,21)),true);
+  assert.equal(due(undefined,clock(20,22)),false);
+  assert.equal(due(clock(20,21).toISOString(),clock(21,9)),true);
+});
+
+test('quiet hours, persisted daily limits, weekly catch-up and dismissal cooldown', async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'wayfinder-schedule-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  execFileSync(process.execPath,['--experimental-strip-types','--experimental-sqlite','--no-warnings','--input-type=module','-e',`
+    import assert from 'node:assert/strict';
+    import {db,save,withUser} from './server/db.ts';
+    import {createUser} from './server/store/accounts.ts';
+    import {scan,catchUp} from './server/ai/agent.ts';
+    import {scheduledFindings} from './server/ai/schedule.ts';
+    const id=createUser().id;
+    const time=(d,h)=>new Date(2026,11,d,h);
+    const task=(due,hours)=>({id:due,title:'练习',due,status:'todo',estimateHours:hours});
+    const goal={id:'g',title:'学习',weeklyHours:3,createdAt:'2026-12-19',deadline:'2027-01-15',status:'active',
+      milestones:[],adjustments:[],tasks:[task('2026-12-20',4),task('2026-12-21',5)]};
+    withUser(createUser().id,()=>{
+      db().goals=[{...goal,tasks:[task('2026-12-19',1)]}];
+      assert.equal(scan(time(20,8))[0].key,'schedule:load');
+      assert.equal(scan(time(20,21))[0].key,'nudge:journal');
+      assert.equal(scan(time(21,8)).length,0);
+      assert.equal(scan(time(21,21)).length,0);
+      db().goals[0].tasks[0].status='done';
+      scan(time(21,21));
+      assert.ok(!db().insights.some(i=>i.status==='new'));
+    });
+    withUser(id,()=>{
+      assert.deepEqual(scan(time(20,8)),[]);
+      db().goals=[goal];
+      assert.equal(scan(time(20,7)).length,0);
+      const morning=catchUp(time(20,8));
+      assert.equal(morning.length,1);
+      assert.equal(morning[0].key,'schedule:load');
+      save();
+    });
+    withUser(id,()=>{
+      const s=db(), last=s.meta.lastScan;
+      assert.deepEqual(catchUp(time(20,13)),[]);
+      assert.equal(s.meta.lastScan,last);
+      s.insights[0].status='dismissed';
+      assert.equal(scan(time(20,16)).length,0);
+      const evening=catchUp(time(20,21));
+      assert.equal(evening.length,1);
+      assert.equal(evening[0].key,'weekly:g');
+      assert.match(evening[0].body,/5 小时/);
+      assert.equal(scan(time(20,21)).length,0);
+      assert.equal(s.insights.length,2);
+      assert.equal(scan(time(20,22)).length,0);
+      assert.ok(scheduledFindings(s,time(21,8)).some(f=>f.key==='weekly:g'));
+      assert.ok(scheduledFindings(s,time(20,21)).some(f=>f.key==='nudge:journal'));
+      s.journals=[{date:'2026-12-20'}];
+      assert.ok(!scheduledFindings(s,time(20,21)).some(f=>f.key==='nudge:journal'));
+      s.goals=[];
+      s.habits=[{id:'h',title:'阅读',logs:Array.from({length:5},(_,i)=>({date:'2026-12-'+(10+i),done:false}))}];
+      const habit=scan(time(21,10))[0];
+      habit.status='dismissed';
+      habit.updatedAt=time(21,10).toISOString();
+      assert.equal(scan(time(28,9)).length,0);
+      assert.equal(scan(time(28,10)).length,1);
+      s.profile.permissions.proactive=false;
+      assert.deepEqual(scan(time(29,8)),[]);
+      assert.ok(!s.insights.some(i=>i.status==='new'));
+    });
+  `],{env:{PATH:process.env.PATH,LUSHU_TEST:'1',DB_FILE:join(dir,'schedule.db'),DATA_FILE:join(dir,'schedule.json')}});
 });

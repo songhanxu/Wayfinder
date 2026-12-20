@@ -248,9 +248,6 @@ final class Store: ObservableObject {
         do { try await ensureToken() }
         catch { self.error = error.localizedDescription; return }
         await refresh(recover: recover)
-        guard state != nil, error == nil, account?.privacyAccepted == true else { return }
-        _ = try? await api.request("/insights/scan", method: "POST", body: [String: String](), as: Ignored.self)
-        await refresh()
     }
 
     func setCloudAI(_ enabled: Bool) async throws {

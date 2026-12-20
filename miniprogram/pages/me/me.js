@@ -5,7 +5,7 @@ const app = getApp();
 const PERMS = [
   { key: 'useJournal', title: '读取生活记录', desc: '用于发现规律、诊断计划落后的原因' },
   { key: 'useFinance', title: '使用财务数据', desc: '用于人生模拟和目标可行性分析' },
-  { key: 'proactive', title: '主动提醒', desc: '发现进度落后或异常规律时主动告诉你' },
+  { key: 'proactive', title: '主动提醒', desc: '每天最多 2 条，22:00 至次日 8:00 静默，忽略后 7 天内不再提醒同一问题' },
 ];
 const SOURCE = { user: '你填写的', journal: '来自日记' };
 

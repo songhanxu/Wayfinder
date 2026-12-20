@@ -129,7 +129,9 @@ export function useStoreValue(): Store {
   }, [refresh]);
 
   useEffect(() => {
-    if (account?.privacyAccepted) void api('/insights/scan', { method: 'POST' }).then(refresh).catch(() => {});
+    const resume=()=>{ if (!document.hidden && account?.privacyAccepted) void refresh(); };
+    document.addEventListener('visibilitychange',resume);
+    return ()=>document.removeEventListener('visibilitychange',resume);
   }, [account?.privacyAccepted, refresh]);
 
   return { account, state, llm, today, demo, error, refresh, act };

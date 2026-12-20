@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test scripts/release.test.mjs",
+    "test": "node --experimental-strip-types --test scripts/release.test.mjs",
     "dev": "vite --host 127.0.0.1",
     "server": "node --experimental-strip-types --experimental-sqlite --no-warnings server/index.ts",
     "build": "tsc -p tsconfig.json && vite build",

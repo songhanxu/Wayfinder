@@ -7,6 +7,7 @@ import { chatJSON } from '../llm.ts';
 import { db, now, uid, userContext } from '../db.ts';
 import { bedMinutes, clamp, countHits } from '../text.ts';
 import { alignPlan, describe, remember, revision } from './changes.ts';
+import { feedback } from './feedback.ts';
 import { goalProgress } from './goal.ts';
 import { REASON_TEXT } from './patterns.ts';
 
@@ -30,7 +31,10 @@ function weeklyRates(g: Goal, weeks: number, at = today()) {
 
 export function scan(): Insight[] {
   const s = db();
-  if (!s.profile.permissions.proactive) return [];
+  if (!s.profile.permissions.proactive) {
+    for (const i of s.insights) if (i.status==='new') i.status='expired';
+    return [];
+  }
   const at = today();
   const found: Omit<Insight, 'id' | 'createdAt' | 'status'>[] = [];
 
@@ -38,10 +42,32 @@ export function scan(): Insight[] {
     const p = goalProgress(g, at);
     const pending = g.adjustments.some((a) => a.status === 'pending');
 
+    const result=feedback(g,at);
+    const followUp=!pending && g.deadline>=at && (result.elapsed<0 || result.elapsed>=7)
+      && (result.strategy!=='keep' || (result.delta!==null && result.delta>0 && result.elapsed<14));
+    if (followUp) {
+      const keep=result.strategy==='keep';
+      const evidence=[...result.evidence];
+      if (!keep) {
+        const missed=g.tasks.filter(t=>!t.rescheduled && t.due>=addDays(at,-21) && t.due<at && isMissed(t,at));
+        const proposal=buildProposal(g,result.strategy==='split'?'too_hard':'no_time',missed,result.recent.hours,at,result.capacity);
+        const draft=structuredClone(g);
+        applyProposal(draft,proposal,at);
+        const details=describe(g,draft).split('\n').slice(1);
+        if (details.length) evidence.push('试排预览（未执行）',...details.slice(0,3));
+      }
+      found.push({
+        key:'progress:'+g.id+':'+(keep?'stable':'risk'), kind:keep?'nudge':'goal_risk',
+        severity:keep?'info':'warn', title:'「'+g.title+'」'+(keep?'调整后有进展':'这周的计划需要调整吗？'),
+        body:result.advice, evidence,
+        action:keep?undefined:{type:'replan',targetId:g.id,label:'查看调整建议'},
+      });
+    }
+
     // 1) 连续两周完成率不足一半
     const rates = weeklyRates(g, 2, at);
     const bad = rates.filter((r) => r.due > 0 && r.done / r.due < 0.5);
-    if (bad.length === 2 && !pending) {
+    if (bad.length === 2 && !pending && !followUp && (result.elapsed<0 || result.elapsed>=7)) {
       found.push({
         key: `streak:${g.id}`,
         kind: 'goal_risk',
@@ -58,7 +84,7 @@ export function scan(): Insight[] {
     const remaining = g.tasks.filter((t) => !t.rescheduled && t.status !== 'done').length;
     const daysLeft = diffDays(g.deadline, at);
     const ageDays = diffDays(at, g.createdAt.slice(0, 10));
-    if (remaining > 0 && ageDays >= 14 && daysLeft > 0) {
+    if (!followUp && (result.elapsed<0 || result.elapsed>=7) && remaining > 0 && ageDays >= 14 && daysLeft > 0) {
       const perDay = done4 / Math.min(28, Math.max(ageDays, 1));
       const need = perDay > 0 ? Math.ceil(remaining / perDay) : Infinity;
       if (need > daysLeft * 1.1) {
@@ -235,7 +261,7 @@ export async function diagnose(goalId: string): Promise<Adjustment> {
   if (!g) throw new Error('目标不存在');
   const at = today();
   const from = addDays(at, -21);
-  const missed = g.tasks.filter((t) => !t.rescheduled && t.due >= from && isMissed(t, at));
+  const missed = g.tasks.filter((t) => !t.rescheduled && t.due >= from && t.due<at && isMissed(t, at));
   const done = g.tasks.filter((t) => t.due >= from && t.due < at && t.status === 'done');
   const js = s.profile.permissions.useJournal ? recentJournals(21, at) : [];
 
@@ -248,7 +274,7 @@ export async function diagnose(goalId: string): Promise<Adjustment> {
 
   const evidence: string[] = [`近三周到期 ${missed.length + done.length} 项任务，完成 ${done.length} 项，未完成 ${missed.length} 项`];
   if (js.length) evidence.push(`同期 ${js.length} 条生活记录中，${stressedDays.length} 天压力较大`);
-  evidence.push(`计划每周投入 ${g.weeklyHours} 小时，实际约 ${realizedWeekly.toFixed(1)} 小时`);
+  evidence.push(`计划每周投入 ${g.weeklyHours} 小时，按已完成任务估算每周约 ${realizedWeekly.toFixed(1)} 小时`);
   if (bigMissed.length) evidence.push(`未完成任务中有 ${bigMissed.length} 项单次需要 2.5 小时以上`);
   const sampled = stressedDays.slice(0, 2).map((j) => `${label(j.date)}：“${j.events[0] || j.summary}”`);
   evidence.push(...sampled);
@@ -267,15 +293,19 @@ export async function diagnose(goalId: string): Promise<Adjustment> {
   else if (bigMissed.length >= missed.length / 2 && avg(missed) > avg(done) * 1.2) cause = 'too_hard';
   else cause = 'other';
 
+  const result=feedback(g,at);
+  evidence.push(...result.evidence);
   const llm = await chatJSON<{ cause: DiagnosisCause; explanation: string }>(
     `你是用户的成长教练，用户的目标计划连续落后。请根据证据判断主要原因（too_hard 任务太难 / no_time 时间不足 / goal_changed 目标发生变化 / other），
 用 2-3 句话向用户解释原因（基于证据、不评判，不要提出具体的调整方案，方案由系统另行给出）。
 输出：{"cause":"","explanation":""}`,
-    `${userContext()}\n\n目标：${g.title}（截止 ${g.deadline}，${g.deadlineType === 'fixed' ? '固定日期不能改，方案只能缩小范围' : '可以顺延'}）\n证据：\n${evidence.map((e) => '- ' + e).join('\n')}\n未完成任务：${missed.map((t) => `${t.title}(${t.estimateHours}h)`).join('；')}\n规则引擎的初步判断：${cause}`,
+    `${userContext(g.title)}\n\n目标：${g.title}（截止 ${g.deadline}，${g.deadlineType === 'fixed' ? '固定日期不能改，方案只能缩小范围' : '可以顺延'}）\n证据：\n${evidence.map((e) => '- ' + e).join('\n')}\n未完成任务：${missed.map((t) => `${t.title}(${t.estimateHours}h)`).join('；')}\n规则引擎的初步判断：${cause}`,
   );
   if (llm && ['too_hard', 'no_time', 'goal_changed', 'other'].includes(llm.cause)) cause = llm.cause;
 
-  const proposal = buildProposal(g, cause, missed, realizedWeekly, at);
+  const adaptive = cause!=='goal_changed' && result.strategy!=='keep' && !tagged;
+  if (adaptive) cause=result.strategy==='split' ? 'too_hard' : 'no_time';
+  const proposal = buildProposal(g, cause, missed, realizedWeekly, at,adaptive ? result.capacity : undefined);
   const preview = structuredClone(g);
   applyProposal(preview,proposal,at);
   proposal.changes = describe(g,preview).split('\n').slice(1);
@@ -287,7 +317,7 @@ export async function diagnose(goalId: string): Promise<Adjustment> {
     id: uid('a_'),
     createdAt: now(),
     trigger: missed.length ? `近三周有 ${missed.length} 项任务未完成` : '用户主动发起调整',
-    diagnosis: { cause, explanation: llm?.explanation || explain(cause, stressedDays.length, js.length, realizedWeekly, g.weeklyHours), evidence },
+    diagnosis: { cause, explanation: adaptive ? result.advice : llm?.explanation || explain(cause, stressedDays.length, js.length, realizedWeekly, g.weeklyHours), evidence },
     proposal,
     status: 'pending',
     baseRevision: revision({...g,adjustments:g.adjustments.filter(a=>a.status!=='pending')}),
@@ -310,7 +340,8 @@ function explain(cause: DiagnosisCause, stressed: number, total: number, realize
   }
 }
 
-function buildProposal(g: Goal, cause: DiagnosisCause, missed: Task[], realized: number, at: string): Adjustment['proposal'] {
+function buildProposal(g: Goal, cause: DiagnosisCause, missed: Task[], realized: number, at: string, capacity?:number): Adjustment['proposal'] {
+  if (capacity!==undefined && cause==='no_time') return fitWeek(g,missed,capacity,at);
   const nextMonday = addDays(weekStart(at), 7);
   if (cause === 'goal_changed') {
     return {
@@ -336,7 +367,7 @@ function buildProposal(g: Goal, cause: DiagnosisCause, missed: Task[], realized:
       addTasks,
     };
   }
-  const weeklyHours = Math.max(2, Math.round(Math.max(realized * 1.3, g.weeklyHours * 0.6)));
+  const weeklyHours = capacity ?? Math.max(2, Math.round(Math.max(realized * 1.3, g.weeklyHours * 0.6)));
   if (g.deadlineType === 'fixed') return narrowScope(g, missed, weeklyHours, at);
   const backlogHours = missed.reduce((n, t) => n + t.estimateHours, 0);
   const shiftDays = clamp(Math.ceil(backlogHours / weeklyHours) * 7, 7, 35);
@@ -361,6 +392,53 @@ function buildProposal(g: Goal, cause: DiagnosisCause, missed: Task[], realized:
     removeTaskIds: missed.map((t) => t.id),
     addTasks,
   };
+}
+
+// 按周预排。保留能原样执行的任务，只把超出预算的部分拆开或往后排。
+function fitWeek(g:Goal, missed:Task[], budget:number, at:string):Adjustment['proposal'] {
+  const weeklyHours=clamp(budget,1,40);
+  const future=g.tasks.filter(t=>!t.rescheduled && t.status==='todo' && t.due>=at);
+  const fixed=g.deadlineType==='fixed';
+  const removeTaskIds:string[]=[], dropTaskIds:string[]=[];
+  const addTasks:Adjustment['proposal']['addTasks']=[];
+  let week=weekStart(at), left=weeklyHours, deadline=g.deadline;
+  for (const t of (fixed ? [...future,...missed] : [...missed,...future])) {
+    const earliest=t.due<at ? at : t.due;
+    if (weekStart(earliest)>week) {week=weekStart(earliest);left=weeklyHours;}
+    if (t.due>=at && weekStart(t.due)===week && t.estimateHours<=left) {
+      left-=t.estimateHours;
+      continue;
+    }
+    if (fixed && (t.due<at || week>deadline)) {
+      dropTaskIds.push(t.id);
+      continue;
+    }
+    let hours=clamp(t.estimateHours,0.25,40);
+    const parts:Adjustment['proposal']['addTasks']=[];
+    const originalWeek:string=week, originalLeft:number=left;
+    while (hours>0) {
+      if (left<0.25) { week=addDays(week,7); left=weeklyHours; }
+      if (fixed && week>deadline) break;
+      const due=week>earliest ? week : earliest;
+      const estimateHours=Math.min(hours,left);
+      parts.push({title:t.title,estimateHours,due,milestoneId:t.milestoneId});
+      hours-=estimateHours;
+      left-=estimateHours;
+    }
+    if (hours>0) {
+      week=originalWeek; left=originalLeft;
+      dropTaskIds.push(t.id);
+      continue;
+    }
+    removeTaskIds.push(t.id);
+    parts.forEach((p,i)=>{
+      if (p.due>deadline) deadline=p.due;
+      if (parts.length>1) p.title+='（'+(i+1)+'/'+parts.length+'）';
+      addTasks.push(p);
+    });
+  }
+  return {weeklyHours,deadline,removeTaskIds,dropTaskIds,addTasks,changes:[],
+    summary:'每周安排最多 '+weeklyHours+' 小时，'+(fixed?'截止日不变，移出 '+dropTaskIds.length+' 项':'截止日为 '+deadline)};
 }
 
 /** 截止日不能动：错过的不再补，后续每周只保留做得完的量，优先保留每类任务至少一次 */

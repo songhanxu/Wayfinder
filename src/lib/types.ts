@@ -86,6 +86,7 @@ export interface Feasibility {
 export type DiagnosisCause = 'too_hard' | 'no_time' | 'goal_changed' | 'other';
 
 export interface Adjustment {
+  baseline?: {start:string; endExclusive:string; due:number; done:number; hours:number; rate:number|null};
   baseRevision?: string;
   id: ID;
   createdAt: string;

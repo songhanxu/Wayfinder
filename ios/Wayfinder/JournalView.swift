@@ -13,6 +13,7 @@ struct ReviewView: View {
     @State private var opening: ReviewOpening?
     @State private var wrapUp: ReviewWrapUp?
     @State private var input = ""
+    @State private var progress = ""
     @State private var thinking = false
     @State private var voiceOut = false
     @State private var draft: JournalDraft?
@@ -48,7 +49,7 @@ struct ReviewView: View {
                             .background(Color.chatCard, in: RoundedRectangle(cornerRadius: 10))
                         }
                         ForEach(Array(messages.enumerated()), id: \.offset) { i, m in Bubble(message: m).id(i) }
-                        if thinking { Bubble(message: ChatMessage(role: "assistant", content: "…")).opacity(0.55) }
+                        if thinking { Bubble(message: ChatMessage(role: "assistant", content: progress.isEmpty ? "…" : progress)).opacity(0.8) }
                         if let id = previewId {
                             HStack {
                                 Button("确认调整") { decide(id, accept: true) }
@@ -73,6 +74,7 @@ struct ReviewView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .dismissKeyboardOnTap()
+                .onChange(of: progress) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 .onChange(of: messages.count) { _, _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             }
             .background(Color.chatBg)
@@ -105,6 +107,7 @@ struct ReviewView: View {
             .onChange(of: store.today) { _, _ in
                 draft = nil
                 wrapUp = nil
+                progress = ""
                 adjustingGoal = nil
                 previewId = nil
                 opening = nil
@@ -112,6 +115,7 @@ struct ReviewView: View {
                 Task { await loadOpening() }
             }
             .onChange(of: store.account?.userId) { _, _ in
+                progress = ""
                 draft = nil
                 wrapUp = nil
                 adjustingGoal = nil
@@ -278,7 +282,11 @@ struct ReviewView: View {
         error = nil
         Task {
             do {
-                let r = try await store.call("/journal/reply", body: Payload(messages: messages, date: day, goalId: scope?.goalId), as: [String: String].self)
+                defer { progress = "" }
+                let r = try await store.api.request("/journal/reply", body: Payload(messages: messages, date: day, goalId: scope?.goalId), as: [String: String].self) { value in
+                    guard account == store.account?.userId, day == store.today, scope == adjustingGoal else { return }
+                    progress = value
+                }
                 guard account == store.account?.userId, day == store.today, scope == adjustingGoal else {
                     thinking = false
                     return

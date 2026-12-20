@@ -93,6 +93,7 @@ function Chat({ onSaved }: { onSaved: () => void }) {
       setPreviewId(undefined);
     } finally { setThinking(false); }
   };
+  const [progress,setProgress]=useState("");
   const [thinking, setThinking] = useState(false);
   const [voiceOut, setVoiceOut] = useState(false);
   const [draft, setDraft] = useState<Omit<JournalEntry, 'id'> | null>(null);
@@ -110,7 +111,7 @@ function Chat({ onSaved }: { onSaved: () => void }) {
     setErr(null);
     try {
       setPreviewId(undefined);
-      const { reply, created, error, previewId } = await api<{ previewId?: string; reply?: string; created?: string; error?: string }>('/journal/reply', { body: { messages: next, date: today } });
+      const { reply, created, error, previewId } = await api<{ previewId?: string; reply?: string; created?: string; error?: string }>('/journal/reply', { progress:setProgress, body: { messages: next, date: today } });
       setPreviewId(previewId);
       if (reply) setMessages([...next, { role: 'assistant', content: reply, at: new Date().toISOString() }]);
       if (error) setErr(error);
@@ -122,6 +123,7 @@ function Chat({ onSaved }: { onSaved: () => void }) {
     } catch (e) {
       setErr((e as Error).message);
     } finally {
+      setProgress('');
       setThinking(false);
     }
   };
@@ -130,7 +132,7 @@ function Chat({ onSaved }: { onSaved: () => void }) {
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages, thinking, speech.interim]);
+  }, [messages, thinking, progress, speech.interim]);
 
   return (
     <>
@@ -186,7 +188,7 @@ function Chat({ onSaved }: { onSaved: () => void }) {
           <div key={i} className={`bubble ${m.role}`}>{m.content}</div>
         ))}
         {speech.interim && <div className="bubble user interim">{speech.interim}</div>}
-        {thinking && <div className="bubble assistant interim">…</div>}
+        {thinking && <div className="bubble assistant interim">{progress || "…"}</div>}
         {previewId && <div className="row">
           <button className="btn small" disabled={thinking} onClick={()=>decide(true)}>确认调整</button>
           <button className="btn small ghost" disabled={thinking} onClick={()=>decide(false)}>取消</button>

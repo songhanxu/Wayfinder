@@ -31,7 +31,7 @@ export function switchSession(token?: string) {
   location.reload();
 }
 
-export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+export async function api<T = unknown>(path: string, init: { method?: string; body?: unknown; progress?:(text:string)=>void } = {}): Promise<T> {
   if (path !== '/auth/anonymous' && !localStorage.getItem(sessionKey)) {
     opening ??= openGuest().finally(() => { opening = undefined; });
     await opening;
@@ -39,11 +39,29 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
   const token = localStorage.getItem(sessionKey);
   const res = await fetch('/api' + path, {
     method: init.method || (init.body ? 'POST' : 'GET'),
-    headers: { ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) },
+    headers: { ...(init.progress?{Accept:'application/x-ndjson'}:{}), ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) },
     body: init.body ? JSON.stringify(init.body) : undefined,
   });
   if (token && token !== localStorage.getItem(sessionKey)) throw new Error('账号已切换');
   if (res.status === 401 && token) switchSession();
+  if (init.progress && res.body && res.headers.get('content-type')?.includes('ndjson')) {
+    const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();
+    let buffer='', partial='';
+    while (true) {
+      const {value,done}=await reader.read();
+      if (token!==localStorage.getItem(sessionKey)) throw new Error('账号已切换');
+      if (done) throw new Error('对话中断，请刷新核对执行结果');
+      const rows=(buffer+value).split('\n');
+      buffer=rows.pop()!;
+      for (const line of rows) {
+        const event=JSON.parse(line);
+        if (event.type==='done') return event as T;
+        if (event.type==='error') throw new Error(event.error);
+        if (event.type==='status') partial='';
+        init.progress(event.type==='delta' ? partial+=event.text : event.text);
+      }
+    }
+  }
   const data = await res.json().catch(() => ({ error: '服务暂时不可用，请稍后重试' }));
   if (!res.ok) throw new Error(data.error || `请求失败（${res.status}）`);
   return data as T;

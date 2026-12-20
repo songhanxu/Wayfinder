@@ -33,7 +33,11 @@ function request(path, opts = {}) {
     header['X-HTTP-Method-Override'] = 'PATCH';
   }
   return new Promise((resolve, reject) => {
-    wx.request({
+    const stream = opts.progress && wx.canIUse && wx.canIUse('request.object.enableChunked');
+    let buffer='', partial='', result;
+    if (stream) header.Accept='application/x-ndjson';
+    const task=wx.request({
+      enableChunked: !!stream,
       url: server() + '/api' + path,
       method: realMethod,
       header,
@@ -50,11 +54,29 @@ function request(path, opts = {}) {
         } else if (res.statusCode >= 400) {
           const msg = res.data && res.data.error;
           reject(new Error(msg || `请求失败（${res.statusCode}）`));
+        } else if (stream) {
+          if (result) resolve(result);
+          else if (res.data && res.data.reply) resolve(res.data);
+          else reject(new Error('对话中断，请刷新核对执行结果'));
         } else resolve(res.data);
       },
       fail(err) {
         reject(new Error(`连不上服务器（${server()}）：${err.errMsg || '网络错误'}`));
       },
+    });
+    if (stream && task.onChunkReceived) task.onChunkReceived(({data})=>{
+      if (t!==token()) return;
+      for (const byte of new Uint8Array(data)) buffer+=String.fromCharCode(byte);
+      const lines=buffer.split('\n');
+      buffer=lines.pop();
+      for (const line of lines) {
+        let event;
+        try { event=JSON.parse(line); } catch { reject(new Error('读取回复失败')); return; }
+        if (event.type==='done') result=event;
+        if (event.type==='error') reject(new Error(event.error));
+        if (event.type==='status') { partial=''; opts.progress(event.text); }
+        if (event.type==='delta') opts.progress(partial+=event.text);
+      }
     });
   });
 }

@@ -58,7 +58,7 @@ Page({
     this.setData({ messages, previewId:'', input: '', thinking: true, error: '', userTurns: this.data.userTurns + 1 });
     this.scrollEnd();
     try {
-      const r = await app.call('/journal/reply', { messages, date: app.globalData.today });
+      const r = await request('/journal/reply', { body:{ messages, date: app.globalData.today }, progress:progress=>{ this.setData({progress}); this.scrollEnd(); } });
       if (r.reply) this.setData({ previewId:r.previewId || '', messages: messages.concat({ role: 'assistant', content: r.reply }) });
       if (r.error) this.setData({ error: r.error });
       if (r.created) {
@@ -68,7 +68,7 @@ Page({
     } catch (e) {
       this.setData({ error: e.message });
     }
-    this.setData({ thinking: false });
+    this.setData({ thinking: false, progress:'' });
     this.scrollEnd();
   },
 

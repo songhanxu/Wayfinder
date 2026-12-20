@@ -1,5 +1,6 @@
 // 每日复盘：成长 → 复盘（开场对账）→ 结构化提取（任务、习惯、阻碍原因、事件、情绪、作息）→ 写回成长与记录。
 
+import { memoryCommand } from './memory.ts';
 import type { BlockReason, ChatMessage, HabitUpdate, JournalEntry, ReviewOpening, ReviewWrapUp, Task, TaskUpdate } from '../../src/lib/types.ts';
 import { addDays, today, diffDays, weekStart, weekday } from '../../src/lib/date.ts';
 import { chatJSON } from '../llm.ts';
@@ -91,7 +92,7 @@ export async function extractJournal(messages: ChatMessage[], date = today()): P
   value 只填可量化的实际情况，例如时间“07:50”、时长“20分钟”、数量“30个”，最多 8 个字；没有就省略，不要把原句放进来。
 - memoryCandidates：值得长期记住的关于用户的信息（偏好、困扰、规律），0-3 条，没有就给空数组。
 - tags：2-4 个关键词。`,
-    `日期：${date}\n候选任务：\n${tasks.map((t) => `${t.id} | ${t.title} | 目标：${t.goalTitle} | 截止 ${t.due}`).join('\n') || '无'}\n候选习惯：\n${db().habits.map((h) => `${h.id} | ${h.title} | 标准：${h.target || '完成即可'}`).join('\n') || '无'}\n\n对话：\n${messages.map((m) => `${m.role === 'user' ? '用户' : 'AI'}：${m.content}`).join('\n')}`,
+    `日期：${date}\n候选任务：\n${tasks.map((t) => `${t.id} | ${t.title} | 目标：${t.goalTitle} | 截止 ${t.due}`).join('\n') || '无'}\n候选习惯：\n${db().habits.map((h) => `${h.id} | ${h.title} | 标准：${h.target || '完成即可'}`).join('\n') || '无'}\n\n对话：\n${messages.filter(m=>m.role!=='user'||!memoryCommand(m.content)).map((m) => `${m.role === 'user' ? '用户' : 'AI'}：${m.content}`).join('\n')}`,
   );
   if (!llm) return fallback;
 

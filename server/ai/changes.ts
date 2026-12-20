@@ -3,6 +3,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Goal } from '../../src/lib/types.ts';
 import { db, save, spaceId } from '../db.ts';
 import { sql, tx } from '../store/sqlite.ts';
+import { performance } from './feedback.ts';
+import { today } from '../../src/lib/date.ts';
 import { milestoneFor } from './replan.ts';
 
 type Change = { before: Goal[]; after: Goal[]; undoId?: string };
@@ -91,6 +93,11 @@ function recordChange(change: Change) {
     if (!conn.prepare('DELETE FROM plan_changes WHERE space_id=? AND id=? AND applied IS NOT NULL').run(sid,change.undoId).changes)
       throw conflict('此次调整已撤销');
   } else {
+    for (const [i,g] of change.after.entries()) {
+      const before=change.before[i];
+      const adj=g.adjustments[0];
+      if (adj?.status==='accepted' && adj.id!==before.adjustments[0]?.id) adj.baseline=performance(before,today());
+    }
     const now = Date.now();
     conn.prepare('INSERT INTO plan_changes VALUES(?,?,?,?,?)').run(randomUUID(),sid,now,now,JSON.stringify(change));
     conn.prepare('DELETE FROM plan_changes WHERE rowid IN (SELECT rowid FROM plan_changes WHERE space_id=? AND applied IS NOT NULL ORDER BY rowid DESC LIMIT -1 OFFSET 10)').run(sid);

@@ -58,7 +58,7 @@ struct APIClient {
         var errorDescription: String? { message }
     }
 
-    func request<T: Decodable>(_ path: String, method: String = "GET", body: Encodable? = nil, as type: T.Type = T.self) async throws -> T {
+    func request<T: Decodable>(_ path: String, method: String = "GET", body: Encodable? = nil, as type: T.Type = T.self, progress: (@MainActor (String) -> Void)? = nil) async throws -> T {
         var rawBase = baseURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         if !rawBase.isEmpty && !rawBase.lowercased().hasPrefix("http://") && !rawBase.lowercased().hasPrefix("https://") {
             rawBase = "http://" + rawBase
@@ -72,6 +72,30 @@ struct APIClient {
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
             req.httpBody = try JSONEncoder().encode(AnyEncodable(body))
+        }
+        if let progress {
+            req.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+            let (bytes, response) = try await URLSession.shared.bytes(for: req)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            var partial = ""
+            for try await line in bytes.lines {
+                let data = Data(line.utf8)
+                let event = try JSONDecoder().decode([String:String].self, from: data)
+                if status >= 400 || event["type"] == "error" {
+                    throw ServerError(message: event["error"] ?? "对话中断", status: status)
+                }
+                switch event["type"] {
+                case "status":
+                    partial = ""
+                    await progress(event["text"] ?? "")
+                case "delta":
+                    partial += event["text"] ?? ""
+                    await progress(partial)
+                default:
+                    return try JSONDecoder().decode(T.self, from: data)
+                }
+            }
+            throw ServerError(message: "对话中断，请刷新核对执行结果")
         }
         let data: Data
         let resp: URLResponse

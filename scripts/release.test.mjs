@@ -208,6 +208,7 @@ async function reviewModel(t, respond, options = {}) {
     const request = JSON.parse(body);
     requests.push(request);
     const answer = respond(request);
+    if (typeof answer==="function") return answer(res);
     if (!answer) { res.writeHead(502).end(); return; }
     res.end(JSON.stringify({choices:[{message:answer}],usage:{total_tokens:4}}));
   });
@@ -248,7 +249,7 @@ test('review sends actual messages and native tools, then returns model text', a
   assert.equal(requests[0].messages.at(-1).content,'我说你是猪');
   assert.equal(requests[0].tool_choice,'auto');
   assert.equal(requests[0].response_format,undefined);
-  assert.equal(requests[0].tools.length,8);
+  assert.equal(requests[0].tools.length,10);
   mode = 'execute';
   assert.deepEqual(await ask([user('帮我给阅读打卡')]),{reply:'阅读已打卡。',created:'1'});
   const outputs = requests.at(-1).messages.filter(m=>m.role==='tool');
@@ -380,6 +381,7 @@ test('plan preview is scoped, exact, single-use and reversible across requests',
   await decide(preview);
   await decide(preview,true,409);
   const first=await state();
+  assert.ok(first.adjustments[0].baseline);
   assert.equal(first.deadline,later(112));
   assert.equal(first.milestones.at(-1).end,first.deadline);
   assert.equal(first.tasks.length,before.tasks.length);
@@ -452,4 +454,141 @@ test('diagnostic adjustment checks task changes and supports undo through chat',
   const restored=(await api('state',token)).state.goals[0];
   assert.equal(restored.deadline,deadline);
   assert.equal(restored.tasks[0].status,'done');
+});
+
+test('streaming agent joins tool fragments, hides reasoning, and saves only final text',async t=>{
+  let interrupt=false;
+  const {base,guest,api,requests}=await reviewModel(t,req=>res=>{
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    const send=(delta,finish_reason=null)=>res.write('data: '+JSON.stringify({choices:[{delta,finish_reason}]})+'\r\n\r\n');
+    if (req.messages.at(-1).role==='user') {
+      send({reasoning_content:'内部推理',tool_calls:[{index:0,id:'t',function:{name:'get_',arguments:'{'}}]});
+      if (interrupt) return res.end();
+      send({tool_calls:[{index:0,function:{name:'progress',arguments:'}'}}]},'tool_calls');
+    } else {
+      send({content:'执行'});
+      send({content:'情况🌱'},'stop');
+    }
+    res.end('data: {"choices":[],"usage":{"total_tokens":7}}\n\ndata: [DONE]\n\n');
+  });
+  const {token,version}=await guest();
+  await api('account/ai',token,{enabled:true,version,provider:'Test'});
+  async function ask() {
+    const res=await fetch(base+'/api/journal/reply',{method:'POST',headers:{Accept:'application/x-ndjson',Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({messages:[{role:'user',content:'进度'}]})});
+    assert.equal(res.headers.get('x-accel-buffering'),'no');
+    const text=await res.text();
+    assert.ok(!text.includes('内部推理'));
+    return text.trim().split('\n').map(l=>JSON.parse(l));
+  }
+  const events=await ask();
+  assert.ok(requests.every(r=>r.stream && r.stream_options.include_usage));
+  assert.ok(events.some(e=>e.type==='status' && e.text.includes('分析执行效果')));
+  assert.deepEqual(events.filter(e=>e.type==='delta').map(e=>e.text),['执行','情况🌱']);
+  assert.deepEqual(events.at(-1),{type:'done',reply:'执行情况🌱'});
+  assert.equal((await api('review/opening',token)).messages.at(-1).content,'执行情况🌱');
+  interrupt=true;
+  assert.equal((await ask()).at(-1).type,'error');
+  assert.equal(requests.length,3);
+});
+
+test('memory tools require explicit instruction, recall older matches and honor permission changes',async t=>{
+  let name='remember_fact',args={};
+  const {api,guest,requests}=await reviewModel(t,req=>req.messages.at(-1).role==='tool'?{content:'回复'}:
+    {content:null,tool_calls:[{id:'m',type:'function',function:{name,arguments:JSON.stringify(args)}}]},{AI_GUEST_DAILY:'20'});
+  const {token,version}=await guest();
+  await api('account/ai',token,{enabled:true,version,provider:'Test'});
+  const ask=content=>api('journal/reply',token,{messages:[{role:'user',content}]});
+  await ask('随便聊聊');
+  assert.equal((await api('state',token)).state.memory.length,0);
+  await ask('记住：游泳只去南门');
+  await ask('记住：游泳只去南门');
+  assert.equal(requests.length,2);
+  const list=(await api('state',token)).state.memory;
+  assert.equal(list.length,1);
+  for(let i=0;i<22;i++) await api('memory',token,{content:'无关事项'+i});
+  await api('journal',token,{date:'2026-01-01',keepMemories:['游泳要带水杯']});
+  name='search_memory';args={query:'游泳'};
+  await ask('游泳安排');
+  assert.match(requests.at(-2).messages[0].content,/南门/);
+  assert.match(requests.at(-1).messages.at(-1).content,/水杯/);
+  await api('profile',token,{permissions:{useJournal:false}},'PUT');
+  await api('memory/'+list[0].id,token,{aiUsable:false},'PATCH');
+  await ask('游泳安排');
+  assert.doesNotMatch(JSON.stringify(requests.slice(-2)),/南门|水杯/);
+  await api('memory/'+list[0].id,token,undefined,'DELETE');
+  assert.equal((await api('state',token)).state.memory.length,23);
+});
+
+test('proactive preview respects opt-out and dismissal without changing the goal or using the cloud',async t=>{
+  const {api,guest,requests}=await reviewModel(t,()=>null);
+  const {token,version}=await guest();
+  const day=n=>new Date(Date.now()+n*86400000).toISOString().slice(0,10);
+  const g=await api('goals',token,{title:'学习',deadline:day(90),weeklyHours:6});
+  for(let i=1;i<=4;i++) await api('goals/'+g.id+'/tasks',token,{title:'练习'+i,due:day(-i),estimateHours:2});
+  const state=async()=>(await api('state',token)).state;
+  const before=(await state()).goals;
+  await api('account/ai',token,{enabled:true,version,provider:'Test'});
+  const scan=async()=>(await api('insights/scan',token,{})).insights;
+  const item=(await scan()).find(i=>i.key.startsWith('progress:'));
+  assert.ok(item.evidence.some(line=>line.includes('试排预览')));
+  assert.equal((await scan()).length,0);
+  assert.deepEqual((await state()).goals,before);
+  await api('insights/'+item.id,token,{status:'dismissed'},'PATCH');
+  assert.equal((await scan()).length,0);
+  await api('profile',token,{permissions:{proactive:false}},'PUT');
+  assert.equal((await scan()).length,0);
+  assert.equal(requests.length,0);
+  await api('account/ai',token,{enabled:false,version,provider:'Test'});
+  const adj=await api('goals/'+g.id+'/diagnose',token,{});
+  const applied=await api('goals/'+g.id+'/adjustments/'+adj.id,token,{accept:true});
+  assert.equal(applied.adjustments[0].baseline.due,4);
+  const {weekStart}=await import('../src/lib/date.ts');
+  const hours={};
+  for (const task of applied.tasks.filter(t=>!t.rescheduled)) {
+    const week=weekStart(task.due);
+    hours[week]=(hours[week]||0)+task.estimateHours;
+    assert.ok(task.due<=applied.deadline);
+  }
+  assert.ok(Object.values(hours).every(h=>h<=applied.weeklyHours));
+});
+
+test('feedback waits for a full week then adapts strategy to measured outcomes',async()=>{
+  const {feedback}=await import('../server/ai/feedback.ts');
+  const g={weeklyHours:6,adjustments:[{status:'accepted',diagnosis:{cause:'no_time'},baseline:{endExclusive:'2026-01-01',due:4,done:1,rate:25}}],
+    tasks:[1,2,3,4].map(i=>({due:'2026-01-0'+i,status:'todo',estimateHours:2}))};
+  assert.equal(feedback(g,'2026-01-07').delta,null);
+  assert.equal(feedback(g,'2026-01-08').strategy,'split');
+  for(const t of g.tasks) t.status='done';
+  const improved=feedback(g,'2026-01-08');
+  assert.equal(improved.delta,75);
+  assert.equal(improved.strategy,'keep');
+  g.tasks[0].rescheduled=g.tasks[1].rescheduled=true;
+  assert.equal(feedback(g,'2026-01-08').delta,null);
+});
+
+test('mini program assembles partial unicode frames and receives the final preview once',async()=>{
+  let success,feed;
+  const module={exports:{}};
+  const wx={getStorageSync:()=> 'session',canIUse:()=>true,request:opts=>{
+    assert.equal(opts.enableChunked,true);
+    success=opts.success;
+    return {onChunkReceived:fn=>{feed=fn}};
+  }};
+  new vm.Script(readFileSync('miniprogram/utils/api.js','utf8')).runInNewContext({wx,module});
+  const seen=[];
+  const reply=module.exports.request('/journal/reply',{body:{},progress:s=>seen.push(s)});
+  const data='{"type":"status","text":"start"}\n{"type":"delta","text":"\\u8def"}\n{"type":"delta","text":"\\u4e66"}\n{"type":"done","reply":"ok","previewId":"abc"}\n';
+  for (const byte of Buffer.from(data)) feed({data:Uint8Array.of(byte).buffer});
+  success({statusCode:200});
+  assert.deepEqual(seen,['start','路','路书']);
+  assert.equal((await reply).previewId,'abc');
+});
+
+test('explicit memory works without a provider and is isolated by account',async t=>{
+  const {api,guest}=await start(t);
+  const user=await guest(),other=await guest();
+  const r=await api('journal/reply',user.token,{messages:[{role:'user',content:'记住：周末想休息'}]});
+  assert.match(r.reply,/已记住/);
+  assert.equal((await api('state',user.token)).state.memory[0].content,'周末想休息');
+  assert.equal((await api('state',other.token)).state.memory.length,0);
 });

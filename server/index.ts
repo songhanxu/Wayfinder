@@ -1,5 +1,6 @@
 // HTTP API（Node 原生 http，无额外依赖）。开发时由 Vite 代理 /api。
 
+import { duplicate, memoryCommand } from './ai/memory.ts';
 import { decide } from './ai/changes.ts';
 import { rollPlans } from './ai/goal.ts';
 import { production, provider } from './env.ts';
@@ -51,7 +52,7 @@ interface Auth {
   ip: string;
   client: string;
 }
-type Handler = (ctx: { body: any; params: Record<string, string>; query: URLSearchParams; auth: Auth }) => unknown | Promise<unknown>;
+type Handler = (ctx: { emit?: import('./ai/stream.ts').Progress; body: any; params: Record<string, string>; query: URLSearchParams; auth: Auth }) => unknown | Promise<unknown>;
 const routes: { method: string; pattern: RegExp; keys: string[]; handler: Handler }[] = [];
 
 function route(method: string, path: string, handler: Handler) {
@@ -145,6 +146,7 @@ route('PUT', '/api/profile', ({ body }) => {
       proactive: typeof p.permissions?.proactive === 'boolean' ? p.permissions.proactive : s.profile.permissions.proactive,
     },
   };
+  scan();
   save();
   return s.profile;
 });
@@ -395,6 +397,7 @@ route('PATCH', '/api/goals/:id/tasks/:tid', ({ params, body }) => {
   }
   if (body.title !== undefined) t.title = str(body.title, 200) || t.title;
   if (isDate(body.due)) t.due = body.due;
+  scan();
   save();
   return g;
 });
@@ -420,6 +423,7 @@ route('POST', '/api/goals/:id/diagnose', async ({ params }) => {
 route('POST', '/api/goals/:id/adjustments/:aid', ({ params, body }) => {
   if (typeof body.accept !== 'boolean') throw new HttpError(400, '请确认或取消调整');
   const g = resolveAdjustment(params.id, params.aid, body.accept);
+  scan();
   save();
   return g;
 });
@@ -473,6 +477,7 @@ route('GET', '/api/goals/:id/factors', ({ params }) => goalFactors(params.id));
 
 route('POST', '/api/goals/:id/tasks/:tid/reason', ({ params, body }) => {
   const t = setTaskReason(params.id, params.tid, body.reason);
+  scan();
   save();
   return t;
 });
@@ -481,31 +486,33 @@ route('POST', '/api/plan/decision', ({body}) => {
   if (typeof body.previewId !== 'string' || typeof body.accept !== 'boolean') throw new HttpError(400,'请确认或取消调整');
   return tx(sql(),()=>{
     const {day,reply} = decide(body.previewId,body.accept);
+    if (body.accept) scan();
     const messages = getChatDraft(day);
     if (messages) saveChatDraft(day,[...messages,{role:'assistant',content:reply}]);
     return {reply};
   });
 });
 
-route('POST', '/api/journal/reply', async ({ body }) => {
+route('POST', '/api/journal/reply', async ({ body,emit }) => {
   if (body.goalId !== undefined && (typeof body.goalId !== 'string' || goalOf(body.goalId).status !== 'active'))
     throw new HttpError(409,'目标已不可调整');
   const s = db();
   const date = isDate(body.date) ? body.date : today();
   const incoming = messagesOf(body.messages, REVIEW_HISTORY_LIMIT);
   // 聊天里可能新建了目标/习惯，或者直接打了卡：有变化时告诉客户端刷新
-  const snapshot = () => JSON.stringify([s.goals.map((g) => [g.id, g.title, g.why, g.deadline, g.weeklyHours, g.tasks.map((t) => [t.status, t.reason, t.due, t.title, t.rescheduled, t.estimateHours])]), s.habits.map((h) => [h.id, h.title, h.cue, h.target, h.logs.length, h.logs.at(-1)])]);
+  const snapshot = () => JSON.stringify([s.memory.length,s.goals.map((g) => [g.id, g.title, g.why, g.deadline, g.weeklyHours, g.tasks.map((t) => [t.status, t.reason, t.due, t.title, t.rescheduled, t.estimateHours])]), s.habits.map((h) => [h.id, h.title, h.cue, h.target, h.logs.length, h.logs.at(-1)])]);
   if (incoming.at(-1)?.role !== 'user' || !incoming.at(-1)?.content.trim()) throw new HttpError(400, '请输入消息');
   saveChatDraft(date, incoming);
   const ai = aiStatus(currentUserId());
-  if (!ai.aiAvailable) throw new HttpError(503, '云端 AI 暂未配置');
-  if (!ai.aiConsent) throw new HttpError(403, '请在账号设置中开启云端 AI');
-  if (!ai.enabled) throw new HttpError(429, '云端 AI 额度已用完');
+  const localMemory=!body.goalId && memoryCommand(incoming.at(-1)!.content);
+  if (!localMemory && !ai.aiAvailable) throw new HttpError(503, '云端 AI 暂未配置');
+  if (!localMemory && !ai.aiConsent) throw new HttpError(403, '请在账号设置中开启云端 AI');
+  if (!localMemory && !ai.enabled) throw new HttpError(429, '云端 AI 额度已用完');
   const snap = snapshot();
   let previewId: string | undefined;
   let reply: string;
   try {
-    reply = await companionReply(incoming.slice(-40), date, body.goalId, id=>{previewId=id});
+    reply = await companionReply(incoming.slice(-40), date, body.goalId, id=>{previewId=id},emit);
   } catch (error) {
     console.warn('[review] 生成回复失败', error instanceof Error ? error.name : 'Error');
     if ((error as {status?:number}).status === 409) throw error;
@@ -514,6 +521,7 @@ route('POST', '/api/journal/reply', async ({ body }) => {
   }
   saveChatDraft(date, [...incoming, { role: 'assistant', content: reply }]);
   const nextSnap = snapshot();
+  if (snap!==nextSnap) scan();
   return { reply, previewId, ...(snap !== nextSnap ? { created: '1' } : {}) };
 });
 
@@ -528,7 +536,7 @@ route('POST', '/api/journal', ({ body }) => {
   const e = body as JournalEntry;
   if (!isDate(e.date)) throw new HttpError(400, '日期无效');
   const entry: JournalEntry = {
-    id: newJournalId(),
+    id: s.journals.find(j=>j.date===e.date)?.id ?? newJournalId(),
     date: e.date,
     messages: messagesOf(e.messages, REVIEW_HISTORY_LIMIT),
     summary: str(e.summary, 1000),
@@ -545,6 +553,7 @@ route('POST', '/api/journal', ({ body }) => {
   };
   // 用户勾选保留的记忆
   for (const content of (Array.isArray(body.keepMemories) ? body.keepMemories : []).map((x: unknown) => str(x, 300)).filter(Boolean)) {
+    if (duplicate(s,content)) continue;
     s.memory.push({ id: uid('mem_'), category: 'pattern', content, source: 'journal', sourceId: entry.id, createdAt: now(), aiUsable: true });
   }
   s.journals = s.journals.filter((j) => j.date !== entry.date);
@@ -562,6 +571,7 @@ route('POST', '/api/journal', ({ body }) => {
 route('DELETE', '/api/journal/:id', ({ params }) => {
   const s = db();
   s.journals = s.journals.filter((j) => j.id !== params.id);
+  s.memory=s.memory.filter(m=>m.source!=='journal' || m.sourceId!==params.id);
   for (const g of s.goals) for (const t of g.tasks) if (t.evidence === params.id) t.evidence = undefined;
   // 删除复盘时，一并撤回它识别出的习惯打卡
   for (const h of s.habits) h.logs = h.logs.filter((l) => l.journalId !== params.id);
@@ -574,6 +584,8 @@ route('DELETE', '/api/journal/:id', ({ params }) => {
 route('POST', '/api/memory', ({ body }) => {
   const content = str(body.content, 300).trim();
   if (!content) throw new HttpError(400, '内容不能为空');
+  const existing=duplicate(db(),content);
+  if (existing) return existing;
   const m: MemoryItem = {
     id: uid('mem_'),
     category: ['fact', 'preference', 'pattern', 'concern'].includes(body.category) ? body.category : 'fact',
@@ -782,6 +794,13 @@ const server = createServer(async (req, res) => {
   if (!r) return send(res, 404, { error: '接口不存在' });
   const m = url.pathname.match(r.pattern)!;
   const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+  const stream = url.pathname==='/api/journal/reply' && req.headers.accept==='application/x-ndjson';
+  const writeEvent=(event:object)=>{
+    if (res.destroyed) throw new Error('Disconnected');
+    if (!res.headersSent) res.writeHead(200,{'Content-Type':'application/x-ndjson','Cache-Control':'no-store, no-transform','X-Accel-Buffering':'no'});
+    // ASCII 帧允许没有 TextDecoder 的小程序按任意字节分片处理。
+    res.write(JSON.stringify(event).replace(/[^\x20-\x7e]/g,c=>'\\u'+c.charCodeAt(0).toString(16).padStart(4,'0'))+'\n');
+  };
   try {
     const body = method === 'GET' || method === 'DELETE' ? {} : await readBody(req);
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, '请求正文必须是对象');
@@ -806,16 +825,22 @@ const server = createServer(async (req, res) => {
     }
     if (url.pathname.startsWith('/api/auth/')) return send(res, 200, await invoke());
     const result = await withUser(userId, async () => {
-      const out = await r.handler({ body, params, query: url.searchParams, auth });
+      const out = await r.handler({ emit:stream?writeEvent:undefined, body, params, query: url.searchParams, auth });
       // 有的接口改了数据但没显式保存：统一在请求结束时写一次（只写有变化的行）
       save();
       return out;
     });
+    if (stream) { writeEvent({type:'done',...result as object}); return res.end(); }
     send(res, 200, result);
   } catch (err) {
     const e = err as Error & { status?: number };
     const status = e.status || (/不存在/.test(e.message) ? 404 : 500);
     if (status >= 500) console.error('请求处理失败', status, e.name);
+    if (res.destroyed) return;
+    if (res.headersSent) {
+      writeEvent({type:'error',error:status>=500?'对话中断，请刷新核对执行结果':e.message});
+      return res.end();
+    }
     send(res, status, { error: status >= 500 && production && !(err instanceof HttpError) ? '服务暂不可用，请稍后再试' : e.message });
   }
 });
@@ -834,8 +859,9 @@ setInterval(() => {
     try {
       withUser(id, () => {
         if (AUTH_REQUIRED && !getUser(id)?.privacyAcceptedAt) return;
-        const extended = rollPlans();
-        if (scan().length || extended) save();
+        rollPlans();
+        scan();
+        save();
       });
     } catch (e) {
       console.error('[scan]', id, e);

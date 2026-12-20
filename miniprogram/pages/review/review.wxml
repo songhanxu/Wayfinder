@@ -34,7 +34,7 @@
       </view>
       <view class="msg ghost" wx:if="{{thinking}}">
         <view class="avatar"><image src="/images/avatar-ai.png" /></view>
-        <view class="bubble">…</view>
+        <view class="bubble">{{progress || '…'}}</view>
       </view>
 
       <view class="row" wx:if="{{previewId}}">

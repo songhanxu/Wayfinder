@@ -215,7 +215,7 @@ export async function planGoal(input: GoalInput, profile: Profile, generateJSON:
 - 任务要具体可验证（动词开头，有数量或产出），estimateHours 为小时数。
 - keywords 给出 8-12 个用户在日常聊天中提到进展时可能用到的短词（2-4 个字，例如“精听”“模考”）。
 输出格式：{"feasibility":{"score":0,"verdict":"","strengths":[],"gaps":[],"risks":[]},"keywords":[],"milestones":[{"title":"","start":"","end":"","weekly":[{"title":"","estimateHours":1,"weekday":2}],"oneOff":[{"title":"","due":"","estimateHours":2}]}]}`,
-    `${userContext()}\n\n目标：${input.title}\n动机：${input.why || '未说明'}\n截止日期：${input.deadline}（${base.deadlineType === 'fixed' ? '固定日期，不能改' : '可以调整'}）\n每周计划投入：${base.weeklyHours} 小时\n今天：${start}（周${'日一二三四五六'[parse(start).getDay()]}）`,
+    `${userContext(input.title)}\n\n目标：${input.title}\n动机：${input.why || '未说明'}\n截止日期：${input.deadline}（${base.deadlineType === 'fixed' ? '固定日期，不能改' : '可以调整'}）\n每周计划投入：${base.weeklyHours} 小时\n今天：${start}（周${'日一二三四五六'[parse(start).getDay()]}）`,
   );
   const goalId = uid('g_');
   const plan = llm ? sanitizePlan(llm, goalId, start, input.deadline, base.weeklyHours) : null;

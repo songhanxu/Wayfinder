@@ -10,6 +10,14 @@ struct GoalsView: View {
         NavigationStack(path: $router.goalPath) {
             if let s = store.state {
                 List {
+                    if store.demo {
+                        Section {
+                            HStack(spacing: 8) {
+                                Image(systemName: "eyes").foregroundStyle(Color.amber)
+                                Text("当前正在浏览示例数据，操作不会影响你的真实计划").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     Section {
                         Picker("", selection: $view) {
                             Text("目标").tag(0)
@@ -86,8 +94,19 @@ struct NewGoalSheet: View {
     @State private var why = ""
     @State private var deadline = Calendar.current.date(byAdding: .month, value: 3, to: Date())!
     @State private var hours = 6.0
+    @State private var hoursInitialized = false
     @State private var fixed = true
     @State private var suggestions: [GoalSuggestion]?
+
+    private var profileBudget: Double {
+        max(1, store.state?.profile.weeklyHours ?? 8)
+    }
+
+    private var activeUsedHours: Double {
+        (store.state?.goals ?? []).filter { $0.status == "active" }.reduce(0) { $0 + $1.weeklyHours }
+    }
+
+    private var totalAfterAdd: Double { activeUsedHours + hours }
 
     var body: some View {
         NavigationStack {
@@ -140,8 +159,24 @@ struct NewGoalSheet: View {
                     .pickerStyle(.segmented)
                     DatePicker(fixed ? "考试 / 截止日期" : "计划完成日期", selection: $deadline, in: Date().addingTimeInterval(7 * 86400)..., displayedComponents: .date)
                     Stepper("每周投入 \(Int(hours)) 小时", value: $hours, in: 1 ... 30)
+                    if totalAfterAdd > profileBudget {
+                        Label {
+                            Text("当前进行中目标已占 \(activeUsedHours.formatted()) 小时/周，加上本目标合计 \(totalAfterAdd.formatted()) 小时，超出你设定的每周 \(profileBudget.formatted()) 小时预算。")
+                                .font(.footnote)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                        }
+                        .foregroundStyle(Color.amber)
+                    }
                 } footer: {
                     Text(fixed ? "考试、比赛这类日子不能改。落后时我会帮你缩小范围、保住核心任务，而不是往后推。每周投入按工作忙的时候算。" : "落后时可以把截止日往后顺延。每周投入按工作忙的时候算。")
+                }
+            }
+            .onAppear {
+                if !hoursInitialized {
+                    hoursInitialized = true
+                    let remaining = max(1, profileBudget - activeUsedHours)
+                    hours = min(30, max(1, activeUsedHours > 0 ? remaining : profileBudget))
                 }
             }
             .task {
@@ -393,12 +428,30 @@ struct AddTaskSheet: View {
     @State private var due = Date()
     @State private var hours = 1.0
 
+    private var goal: Goal? { store.state?.goals.first(where: { $0.id == goalId }) }
+
     var body: some View {
         NavigationStack {
             Form {
-                TextField("动词开头，例如“完成 3 组间歇跑”", text: $title)
-                DatePicker("日期", selection: $due, displayedComponents: .date)
-                Stepper("预计 \(hours.formatted()) 小时", value: $hours, in: 0.5 ... 8, step: 0.5)
+                Section {
+                    TextField("动词开头，例如“完成 3 组间歇跑”", text: $title)
+                    if let g = goal, g.isFixed {
+                        DatePicker("日期", selection: $due, in: ...DateUtil.parse(g.deadline), displayedComponents: .date)
+                    } else {
+                        DatePicker("日期", selection: $due, displayedComponents: .date)
+                    }
+                    Stepper("预计 \(hours.formatted()) 小时", value: $hours, in: 0.5 ... 8, step: 0.5)
+                } footer: {
+                    if let g = goal, g.isFixed {
+                        Text("该目标截止日固定为 \(g.deadline)，任务日期不能晚于截止日。")
+                    }
+                }
+            }
+            .onAppear {
+                if let g = goal, g.isFixed {
+                    let limit = DateUtil.parse(g.deadline)
+                    if due > limit { due = limit }
+                }
             }
             .navigationTitle("添加任务")
             .navigationBarTitleDisplayMode(.inline)

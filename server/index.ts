@@ -11,7 +11,7 @@ import { resolve, extname, join } from 'node:path';
 import type { ChatMessage, Habit, JournalEntry, MemoryItem, Profile, SimInput } from '../src/lib/types.ts';
 import { addDays, diffDays, today, weekStart } from '../src/lib/date.ts';
 import { spaceId, REVIEW_HISTORY_LIMIT, clearChatDraft, currentUserId, db, emptyState, enterDemo, exitDemo, getChatDraft, isDemo, now, replace, save, saveChatDraft, uid, withUser } from './db.ts';
-import { PRIVACY_VERSION, acceptPrivacy, addIdentity, bootstrapPasswordAccount, createSession, createUser, defaultUserId, deleteUser, findOrCreateByIdentity, findUserByDevice, findUserByIdentity, getUser, issueCode, loginWithPassword, makeRegistered, normalizeIdentifier, listActiveUserIds, listIdentities, purgeExpired, resolveSession, revokeAllSessions, revokeSession, verifyCode } from './store/accounts.ts';
+import { PRIVACY_VERSION, acceptPrivacy, addIdentity, bootstrapPasswordAccount, changePassword, createSession, createUser, defaultUserId, deleteUser, findOrCreateByIdentity, findUserByDevice, findUserByIdentity, getUser, issueCode, loginWithPassword, makeRegistered, normalizeIdentifier, listActiveUserIds, listIdentities, purgeExpired, resolveSession, revokeAllSessions, revokeSession, verifyCode } from './store/accounts.ts';
 import { sendLoginCode, smsConfigured } from './sms.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DB_FILE, sql, tx } from './store/sqlite.ts';
@@ -170,6 +170,7 @@ route('POST', '/api/demo/exit', () => {
 
 route('POST', '/api/reset', () => {
   sql().prepare('DELETE FROM plan_changes WHERE space_id=?').run(spaceId());
+  sql().prepare('DELETE FROM chat_drafts WHERE space_id=?').run(spaceId());
   if (isDemo()) exitDemo();
   else replace(emptyState());
   return { ok: true };
@@ -318,6 +319,26 @@ route('POST', '/api/auth/password/login', ({ body, auth }) => {
   return { token: s.token, expiresAt: s.expiresAt, userId: user.id, created: false, claimed: false };
 });
 
+route('POST', '/api/auth/password/change', ({ body, auth }) => {
+  if (!auth.token) throw new HttpError(401, '请先登录');
+  rateLimit('pw-change:' + auth.userId, 10, 3600_000);
+  const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
+  const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
+  if (!currentPassword) throw new HttpError(400, '请输入当前密码');
+  if (newPassword.trim().length < 8 || newPassword.length > 128) {
+    throw new HttpError(400, '新密码需为 8–128 位，首尾空格不计入最低长度');
+  }
+  if (currentPassword === newPassword) throw new HttpError(400, '新密码不能与当前密码相同');
+  return tx(sql(), () => {
+    if (!changePassword(auth.userId, currentPassword, newPassword)) {
+      throw new HttpError(401, '当前密码不正确或该账号未设置密码');
+    }
+    revokeAllSessions(auth.userId);
+    const s = createSession(auth.userId, { client: auth.client, ip: auth.ip });
+    return { ok: true, token: s.token, expiresAt: s.expiresAt };
+  });
+});
+
 route('POST', '/api/auth/logout', ({ auth }) => {
   if (auth.token) revokeSession(auth.token);
   return { ok: true };
@@ -434,7 +455,14 @@ route('PATCH', '/api/goals/:id/tasks/:tid', ({ params, body }) => {
     if (body.status !== 'done') t.evidence = undefined;
   }
   if (body.title !== undefined) t.title = str(body.title, 200) || t.title;
-  if (isDate(body.due)) t.due = body.due;
+  if (isDate(body.due)) {
+    if (g.deadlineType === 'fixed' && body.due > g.deadline) {
+      throw new HttpError(400, `固定截止日目标的任务不能排在截止日（${g.deadline}）之后`);
+    }
+    t.due = body.due;
+    const m = g.milestones.find((x) => t.due >= x.start && t.due <= x.end) || g.milestones[g.milestones.length - 1];
+    if (m) t.milestoneId = m.id;
+  }
   scan();
   save();
   return g;
@@ -445,6 +473,9 @@ route('POST', '/api/goals/:id/tasks', ({ params, body }) => {
   const title = str(body.title, 200).trim();
   if (!title) throw new HttpError(400, '请填写任务');
   const due = isDate(body.due) ? body.due : today();
+  if (g.deadlineType === 'fixed' && due > g.deadline) {
+    throw new HttpError(400, `固定截止日目标的任务不能排在截止日（${g.deadline}）之后`);
+  }
   const m = g.milestones.find((x) => due >= x.start && due <= x.end) || g.milestones[g.milestones.length - 1];
   g.tasks.push({ id: uid('t_'), goalId: g.id, milestoneId: m?.id || '', title, due, estimateHours: Number(body.estimateHours) || 1, status: 'todo' });
   g.tasks.sort((a, b) => a.due.localeCompare(b.due));

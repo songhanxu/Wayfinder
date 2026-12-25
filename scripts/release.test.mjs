@@ -743,3 +743,53 @@ test('first goal uses the single guest AI call after explicit opt-in', async t =
   assert.equal(goal.milestones[0].title,'写作训练');
   assert.equal((await api('account',a.token)).aiRemaining,0);
 });
+
+test('phase 1 fixes: no fabricated profile, valid short-horizon milestones, task deadline guard, reset clears chat drafts, password change', async t => {
+  const {api,guest} = await start(t);
+  const a = await guest();
+
+  // 1. 默认画像不虚构年龄与工龄
+  const initial = (await api('state', a.token)).state;
+  assert.equal(initial.profile.age, 0);
+  assert.equal(initial.profile.yearsExp, 0);
+
+  // 2. 7 天和 14 天短期目标阶段日期严格递增且不超截止日
+  for (const offset of [7, 14]) {
+    const deadline = new Date(Date.now() + offset * 86400000).toISOString().slice(0, 10);
+    const g = await api('goals', a.token, { title: `短期任务${offset}天`, deadline, deadlineType: 'fixed', weeklyHours: 4 });
+    assert.ok(g.milestones.length >= 1);
+    for (let i = 0; i < g.milestones.length; i++) {
+      const m = g.milestones[i];
+      assert.ok(m.start <= m.end, `milestone ${i} inverted: ${m.start} > ${m.end}`);
+      assert.ok(m.end <= deadline, `milestone ${i} past deadline: ${m.end} > ${deadline}`);
+      if (i > 0) assert.ok(m.start >= g.milestones[i - 1].end, `milestone ${i} overlaps backwards`);
+    }
+    for (const task of g.tasks) {
+      assert.ok(task.due <= deadline, `task due past deadline: ${task.due} > ${deadline}`);
+    }
+    // 3. 固定截止日目标拒绝新增或改期至截止日之后的任务
+    const pastDeadline = new Date(Date.now() + (offset + 5) * 86400000).toISOString().slice(0, 10);
+    await api(`goals/${g.id}/tasks`, a.token, { title: '越界任务', due: pastDeadline }, 'POST', 400);
+    await api(`goals/${g.id}/tasks/${g.tasks[0].id}`, a.token, { due: pastDeadline }, 'PATCH', 400);
+  }
+
+  // 4. 清空所有数据必须同步清空 chat_drafts
+  const todayStr = new Date().toISOString().slice(0, 10);
+  await api('journal/reply', a.token, { messages: [{ role: 'user', content: '今天整理了书房' }], date: todayStr }, 'POST', 503);
+  const beforeReset = await api(`review/opening?date=${todayStr}`, a.token);
+  assert.ok(Array.isArray(beforeReset.messages) && beforeReset.messages.length >= 1);
+  await api('reset', a.token, {});
+  const afterReset = await api(`review/opening?date=${todayStr}`, a.token);
+  assert.equal(afterReset.messages, undefined);
+
+  // 5. 修改密码校验旧密码、吊销旧会话并允许新密码登录
+  const reg = await api('auth/password/register', a.token, { username: 'phase1_user', password: 'old-password-123' });
+  await api('auth/password/change', reg.token, { currentPassword: 'wrong-password', newPassword: 'new-password-456' }, 'POST', 401);
+  const changed = await api('auth/password/change', reg.token, { currentPassword: 'old-password-123', newPassword: 'new-password-456' });
+  assert.equal(changed.ok, true);
+  await api('account', reg.token, null, 'GET', 401);
+  await api('account', changed.token);
+  await api('auth/password/login', null, { username: 'phase1_user', password: 'old-password-123' }, 'POST', 401);
+  const relogin = await api('auth/password/login', null, { username: 'phase1_user', password: 'new-password-456' });
+  assert.ok(relogin.token);
+});

@@ -359,12 +359,35 @@ private struct AISettingsView: View {
 private struct AccountSecurityView: View {
     @EnvironmentObject var store: Store
     @State private var loggingIn = false
+    @State private var changingPassword = false
     @State private var confirm: Confirm?
+    @State private var actionError: String?
+    @State private var actionNotice: String?
+    @State private var exportURL: URL?
 
     enum Confirm: Identifiable { case reset, logout, deleteAccount; var id: Self { self } }
 
+    private var hasPasswordIdentity: Bool {
+        store.account?.identities.contains(where: { $0.provider == "password" }) == true
+    }
+
     var body: some View {
         List {
+            if let actionError {
+                Section {
+                    Label(actionError, systemImage: "exclamationmark.triangle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Color.alertRed)
+                }
+            }
+            if let actionNotice {
+                Section {
+                    Label(actionNotice, systemImage: "checkmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Color.wechatInk)
+                }
+            }
+
             Section("登录状态") {
                 if store.loggedIn {
                     if let phone = store.account?.phone {
@@ -377,6 +400,9 @@ private struct AccountSecurityView: View {
                     if store.account?.role == "admin" {
                         LabeledContent("角色", value: "管理员")
                     }
+                    if hasPasswordIdentity {
+                        Button("修改密码") { changingPassword = true }
+                    }
                     Button("退出登录") { confirm = .logout }
                 } else {
                     Button("登录或注册账号") { loggingIn = true }
@@ -384,28 +410,87 @@ private struct AccountSecurityView: View {
             }
 
             Section {
-                Button("清空所有数据", role: .destructive) { confirm = .reset }
+                AsyncButton {
+                    actionError = nil
+                    let exported = try await store.api.request("/export", as: AppState.self)
+                    let enc = JSONEncoder()
+                    enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+                    let data = try enc.encode(exported)
+                    let url = FileManager.default.temporaryDirectory.appendingPathComponent("wayfinder-export-\(store.today).json")
+                    try data.write(to: url, options: .atomic)
+                    exportURL = url
+                } label: {
+                    Label("导出我的全部数据（JSON）", systemImage: "square.and.arrow.up")
+                }
+                if let url = exportURL {
+                    ShareLink(item: url) {
+                        Label("分享已生成的导出文件", systemImage: "doc.badge.arrow.up")
+                            .foregroundStyle(Color.wechatInk)
+                    }
+                }
+            } header: {
+                Text("数据导出")
+            } footer: {
+                Text("导出内容包含你的个人资料、目标与计划、习惯、复盘记录和长期记忆。")
+            }
+
+            Section {
+                if store.demo {
+                    AsyncButton {
+                        actionError = nil
+                        try await store.act("/demo/exit")
+                        actionNotice = "已退出示例模式，回到你的个人数据。"
+                    } label: {
+                        Text("退出示例模式")
+                    }
+                } else {
+                    Button("清空所有数据", role: .destructive) { confirm = .reset }
+                }
                 if store.loggedIn {
                     Button("注销账号", role: .destructive) { confirm = .deleteAccount }
                 }
             } header: {
                 Text("数据管理")
             } footer: {
-                Text("清空数据或注销账号后无法恢复，请谨慎操作。")
+                Text(store.demo ? "当前正在浏览示例数据，清空功能已停用，不会影响你的真实个人数据。" : "清空数据或注销账号后无法恢复，请谨慎操作。")
             }
         }
         .listStyle(.insetGrouped)
         .navigationTitle("账号与安全")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $loggingIn) { PhoneLoginView() }
+        .sheet(isPresented: $changingPassword) {
+            ChangePasswordSheet {
+                actionNotice = "密码已更新，其他设备需重新登录。"
+                actionError = nil
+            }
+        }
         .confirmationDialog(confirmTitle, isPresented: Binding(get: { confirm != nil }, set: { if !$0 { confirm = nil } }), titleVisibility: .visible, presenting: confirm) { c in
             switch c {
             case .reset:
-                Button("清空", role: .destructive) { Task { _ = try? await store.act("/reset") } }
+                Button("清空", role: .destructive) {
+                    Task {
+                        do {
+                            try await store.act("/reset")
+                            actionError = nil
+                            actionNotice = "已清空所有个人数据。"
+                        } catch {
+                            actionError = "清空失败：\(error.localizedDescription)"
+                        }
+                    }
+                }
             case .logout:
                 Button("退出登录", role: .destructive) { Task { await store.signOut() } }
             case .deleteAccount:
-                Button("注销并删除全部数据", role: .destructive) { Task { try? await store.deleteAccount() } }
+                Button("注销并删除全部数据", role: .destructive) {
+                    Task {
+                        do {
+                            try await store.deleteAccount()
+                        } catch {
+                            actionError = "注销失败：\(error.localizedDescription)"
+                        }
+                    }
+                }
             }
         }
     }
@@ -414,7 +499,69 @@ private struct AccountSecurityView: View {
         switch confirm {
         case .logout: return "退出后这台设备会回到未登录状态，账号里的数据仍然保留，重新登录即可看到"
         case .deleteAccount: return "账号和它的全部数据（目标、复盘、记忆）都会被永久删除，无法恢复"
-        default: return "目标、日记、记忆都会被删除，无法恢复"
+        default: return "你的目标、复盘、未归档聊天和记忆都会被永久删除，无法恢复"
+        }
+    }
+}
+
+private struct ChangePasswordSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    var onSuccess: () -> Void
+    @State private var currentPassword = ""
+    @State private var newPassword = ""
+    @State private var confirmPassword = ""
+    @State private var error: String?
+
+    private struct ChangeResult: Codable { var ok: Bool; var token: String; var expiresAt: String }
+
+    private var canSubmit: Bool {
+        !currentPassword.isEmpty && newPassword.trimmingCharacters(in: .whitespaces).count >= 8 && newPassword == confirmPassword
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    SecureField("当前密码", text: $currentPassword)
+                    SecureField("新密码（8–128 位）", text: $newPassword)
+                    SecureField("再次输入新密码", text: $confirmPassword)
+                } footer: {
+                    Text("修改成功后，当前设备保持登录，其他设备将自动退出。")
+                }
+                if !confirmPassword.isEmpty && newPassword != confirmPassword {
+                    Section {
+                        Text("两次输入的新密码不一致").font(.footnote).foregroundStyle(Color.alertRed)
+                    }
+                }
+                if let error {
+                    Section {
+                        Text(error).font(.footnote).foregroundStyle(Color.alertRed)
+                    }
+                }
+            }
+            .navigationTitle("修改密码")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    AsyncButton {
+                        error = nil
+                        do {
+                            let res = try await store.api.request("/auth/password/change", method: "POST", body: [
+                                "currentPassword": currentPassword,
+                                "newPassword": newPassword,
+                            ], as: ChangeResult.self)
+                            store.setToken(res.token)
+                            onSuccess()
+                            dismiss()
+                        } catch {
+                            self.error = error.localizedDescription
+                        }
+                    } label: { Text("保存").bold() }
+                        .disabled(!canSubmit)
+                }
+            }
         }
     }
 }
@@ -476,8 +623,8 @@ struct EditProfileSheet: View {
                     TextField("称呼", text: $profile.name)
                     TextField("职业", text: $profile.occupation)
                     TextField("学历", text: $profile.education)
-                    field("年龄", $profile.age)
-                    field("工作年限", $profile.yearsExp)
+                    optionalPositiveField("年龄", $profile.age)
+                    optionalPositiveField("工作年限", $profile.yearsExp)
                     field("每周可投入（小时）", $profile.weeklyHours)
                 }
                 Section {
@@ -520,6 +667,14 @@ struct EditProfileSheet: View {
 
     private func optionalField(_ label: String, _ v: Binding<Double?>) -> some View {
         LabeledContent(label) { TextField("未填写", value: v, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
+    }
+
+    private func optionalPositiveField(_ label: String, _ v: Binding<Double>) -> some View {
+        let binding = Binding<Double?>(
+            get: { v.wrappedValue > 0 ? v.wrappedValue : nil },
+            set: { v.wrappedValue = max(0, $0 ?? 0) }
+        )
+        return LabeledContent(label) { TextField("未填写", value: binding, format: .number).keyboardType(.decimalPad).multilineTextAlignment(.trailing) }
     }
 
     private func field(_ label: String, _ v: Binding<Double>) -> some View {

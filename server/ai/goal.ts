@@ -140,16 +140,35 @@ function fallbackFeasibility(input: GoalInput, t: Template, profile: Profile, we
 
 function buildFallback(input: GoalInput, profile: Profile): Omit<Goal, 'id' | 'createdAt'> {
   const start = today();
-  const days = Math.max(14, diffDays(input.deadline, start));
-  const weeks = Math.ceil(days / 7);
+  const actualDays = Math.max(1, diffDays(input.deadline, start));
+  const weeks = Math.max(1, Math.ceil(actualDays / 7));
   const weeklyHours = input.weeklyHours || profile.weeklyHours || 8;
   const t = TEMPLATES.find((x) => x.match.test(input.title + (input.why || ''))) || GENERIC;
 
+  // 短周期自动压缩阶段数，确保所有阶段严格满足 start <= end <= deadline 且顺序递增
+  const selectedPhases = actualDays < 10
+    ? [t.phases[0]]
+    : actualDays < 21 && t.phases.length >= 2
+      ? [t.phases[0], t.phases[t.phases.length - 1]]
+      : t.phases;
+  const shareSum = selectedPhases.reduce((n, p) => n + p.share, 0) || 1;
+  const totalSlots = actualDays + 1; // 含起止两天
   let cursor = start;
-  const milestones: Milestone[] = t.phases.map((p, i) => {
-    const len = i === t.phases.length - 1 ? diffDays(input.deadline, cursor) : Math.max(7, Math.round(days * p.share));
-    const m: Milestone = { id: uid('m_'), title: p.title, level: 'phase', start: cursor, end: addDays(cursor, len) };
-    cursor = addDays(cursor, len + 1);
+  const milestones: Milestone[] = selectedPhases.map((p, i) => {
+    const remainingPhases = selectedPhases.length - 1 - i;
+    const remainingDays = Math.max(0, diffDays(input.deadline, cursor));
+    let end: string;
+    if (i === selectedPhases.length - 1) {
+      end = input.deadline < cursor ? cursor : input.deadline;
+    } else {
+      const targetSpan = Math.max(1, Math.round((totalSlots * p.share) / shareSum));
+      const maxSpan = Math.max(1, remainingDays + 1 - remainingPhases);
+      const span = Math.min(targetSpan, maxSpan);
+      end = addDays(cursor, span - 1);
+      if (end > input.deadline) end = input.deadline;
+    }
+    const m: Milestone = { id: uid('m_'), title: p.title, level: 'phase', start: cursor, end };
+    cursor = end < input.deadline ? addDays(end, 1) : input.deadline;
     return m;
   });
 
@@ -165,17 +184,22 @@ function buildFallback(input: GoalInput, profile: Profile): Omit<Goal, 'id' | 'c
       if (due < start || due > input.deadline) continue;
       const mi = milestones.findIndex((m) => due >= m.start && due <= m.end);
       const idx = mi < 0 ? milestones.length - 1 : mi;
-      const phase = t.phases[idx];
+      const phase = selectedPhases[idx];
       const n = counters.get(phase.title) || 0;
       counters.set(phase.title, n + 1);
       tasks.push({ id: uid('t_'), goalId: '', milestoneId: milestones[idx].id, title: phase.tasks[n % phase.tasks.length], due, estimateHours: est, status: 'todo' });
     }
   }
+  // 极短周期若未命中周内槽位，至少生成 1 项截止日之前的任务
+  if (!tasks.length) {
+    const phase = selectedPhases[0];
+    tasks.push({ id: uid('t_'), goalId: '', milestoneId: milestones[0].id, title: phase.tasks[0], due: start, estimateHours: est, status: 'todo' });
+  }
 
   return {
     title: input.title,
     why: input.why || '',
-    horizon: horizonOf(days),
+    horizon: horizonOf(actualDays),
     deadline: input.deadline,
     deadlineType: input.deadlineType || (looksFixed(input.title) ? 'fixed' : 'flexible'),
     status: 'active',

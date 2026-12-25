@@ -18,10 +18,10 @@ process.env.TZ ||= 'Asia/Shanghai';
 
 export const defaultProfile = (): Profile => ({
   name: '',
-  age: 28,
+  age: 0,
   occupation: '',
   education: '',
-  yearsExp: 3,
+  yearsExp: 0,
   skills: [],
   weeklyHours: 8,
   annualIncome: null,
@@ -124,6 +124,7 @@ export function replace(next: AppState) {
   const c = ctx();
   c.space.state = next;
   saveSpace(c.space);
+  sql().prepare('DELETE FROM chat_drafts WHERE space_id = ?').run(c.space.spaceId);
 }
 
 /** 进入示例：切到这个账户的 demo 空间并放入示例数据，自己的数据原样保留 */
@@ -206,8 +207,15 @@ export function userContext(query=''): string {
     p.assets != null ? `资产约 ${p.assets} 万` : '',
     p.monthlyExpense != null ? `月支出约 ${p.monthlyExpense} 万` : '',
   ].filter(Boolean);
+  const basic = [
+    p.name || '用户',
+    p.age > 0 ? `${p.age} 岁` : '',
+    p.occupation || '',
+    p.education || '',
+    p.yearsExp > 0 ? `工作 ${p.yearsExp} 年` : '',
+  ].filter(Boolean);
   const lines = [
-    `用户：${p.name || '用户'}，${p.age} 岁，${p.occupation || '职业未填写'}${p.education ? '，' + p.education : ''}，工作 ${p.yearsExp} 年。`,
+    `用户：${basic.join('，')}。`,
     p.skills.length ? `技能：${p.skills.join('、')}` : '',
     `每周可投入成长时间：约 ${p.weeklyHours} 小时。`,
     p.permissions.useFinance && finance.length ? `财务：${finance.join('，')}，风险偏好 ${p.riskPreference}。` : '',

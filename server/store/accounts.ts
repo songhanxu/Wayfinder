@@ -219,6 +219,16 @@ export function setPassword(userId: string, provider: Provider, identifier: stri
   sql().prepare('UPDATE user_identities SET secret_hash = ? WHERE user_id = ? AND provider = ? AND identifier = ?').run(hashPassword(password), userId, provider, normalizeIdentifier(provider, identifier));
 }
 
+/** 校验旧密码并修改当前账户的密码登录凭据；返回是否成功 */
+export function changePassword(userId: string, currentPassword: string, newPassword: string): boolean {
+  const row = sql()
+    .prepare("SELECT identifier, secret_hash FROM user_identities WHERE user_id = ? AND provider = 'password'")
+    .get(userId) as { identifier: string; secret_hash: string | null } | undefined;
+  if (!row || !verifyPassword(currentPassword, row.secret_hash)) return false;
+  setPassword(userId, 'password', row.identifier, newPassword);
+  return true;
+}
+
 export function setUserRole(userId: string, role: UserRole) {
   sql().prepare('UPDATE users SET role = ?, updated_at = ? WHERE id = ?').run(role, nowIso(), userId);
 }

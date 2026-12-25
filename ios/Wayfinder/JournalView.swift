@@ -20,14 +20,27 @@ struct ReviewView: View {
     @State private var error: String?
     @State private var adjustingGoal: Router.PlanAdjustRequest?
     @State private var previewId: String?
+    @State private var ruleMood = 3
+    @State private var ruleNote = ""
+    @State private var enablingAI = false
 
     private var userTurns: Int { messages.filter { $0.role == "user" }.count }
+    private var cloudAIEnabled: Bool { store.account?.aiAvailable == true && store.account?.aiConsent == true }
 
     var body: some View {
         NavigationStack {
             ScrollViewReader { proxy in
                 ScrollView(.vertical) {
                     LazyVStack(spacing: 14) {
+                        if store.demo {
+                            HStack(spacing: 8) {
+                                Image(systemName: "eyes").foregroundStyle(Color.amber)
+                                Text("当前正在浏览示例数据，操作不会影响你的真实记录").font(.footnote).foregroundStyle(.secondary)
+                                Spacer()
+                            }
+                            .padding(10)
+                            .background(Color.amber.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                        }
                         if let o = opening, !o.tasks.isEmpty || !o.habits.isEmpty { checklist(o) }
                         if let w = wrapUp {
                             VStack(alignment: .leading, spacing: 8) {
@@ -48,23 +61,27 @@ struct ReviewView: View {
                             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color.chatCard, in: RoundedRectangle(cornerRadius: 10))
                         }
-                        ForEach(Array(messages.enumerated()), id: \.offset) { i, m in Bubble(message: m).id(i) }
-                        if thinking { Bubble(message: ChatMessage(role: "assistant", content: progress.isEmpty ? "…" : progress)).opacity(0.8) }
-                        if let id = previewId {
-                            HStack {
-                                Button("确认调整") { decide(id, accept: true) }
+                        if cloudAIEnabled {
+                            ForEach(Array(messages.enumerated()), id: \.offset) { i, m in Bubble(message: m).id(i) }
+                            if thinking { Bubble(message: ChatMessage(role: "assistant", content: progress.isEmpty ? "…" : progress)).opacity(0.8) }
+                            if let id = previewId {
+                                HStack {
+                                    Button("确认调整") { decide(id, accept: true) }
+                                        .buttonStyle(.borderedProminent)
+                                    Button("取消") { decide(id, accept: false) }
+                                        .buttonStyle(.bordered)
+                                }
+                                .disabled(thinking)
+                            } else if userTurns >= 1 && !thinking {
+                                AsyncButton {
+                                    draft = try await store.call("/journal/extract", body: Payload(messages: messages, date: store.today), as: JournalDraft.self)
+                                } label: { Label("整理成日记", systemImage: "sparkles") }
                                     .buttonStyle(.borderedProminent)
-                                Button("取消") { decide(id, accept: false) }
-                                    .buttonStyle(.bordered)
+                                    .tint(userTurns >= 3 ? .wechat : .gray)
+                                    .controlSize(.small)
                             }
-                            .disabled(thinking)
-                        } else if userTurns >= 1 && !thinking {
-                            AsyncButton {
-                                draft = try await store.call("/journal/extract", body: Payload(messages: messages, date: store.today), as: JournalDraft.self)
-                            } label: { Label("整理成日记", systemImage: "sparkles") }
-                                .buttonStyle(.borderedProminent)
-                                .tint(userTurns >= 3 ? .wechat : .gray)
-                                .controlSize(.small)
+                        } else {
+                            ruleReviewCard
                         }
                         if let error = error ?? speech.error { Text(error).font(.footnote).foregroundStyle(Color.alertRed) }
                         Color.clear.frame(maxWidth: .infinity).frame(height: 1).id("end")
@@ -78,7 +95,9 @@ struct ReviewView: View {
                 .onChange(of: messages.count) { _, _ in withAnimation { proxy.scrollTo("end", anchor: .bottom) } }
             }
             .background(Color.chatBg)
-            .safeAreaInset(edge: .bottom) { composer }
+            .safeAreaInset(edge: .bottom) {
+                if cloudAIEnabled { composer }
+            }
             .navigationTitle("今日复盘")
             .safeAreaInset(edge: .top) {
                 Text("AI 生成与规则建议仅供参考").font(.caption2).foregroundStyle(.secondary).padding(.vertical, 3)
@@ -179,6 +198,88 @@ struct ReviewView: View {
         }
         .padding(12).frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.chatCard, in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private var ruleReviewCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("基础复盘（规则模式）").font(.headline)
+                Text("当前未开启云端 AI 对话，你可以直接勾选上方今日清单并记录今天的进展与心情，照样生成完整复盘日记。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("今天的心情").font(.caption).foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    ForEach(1 ... 5, id: \.self) { m in
+                        Button { ruleMood = m } label: {
+                            Text(Labels.mood[m])
+                                .font(.caption2.weight(ruleMood == m ? .semibold : .regular))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .frame(maxWidth: .infinity)
+                                .background(ruleMood == m ? Color.wechat.opacity(0.18) : Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 8))
+                                .foregroundStyle(ruleMood == m ? Color.wechatInk : .primary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("今天发生了什么 / 哪些任务卡住了 / 明天的打算").font(.caption).foregroundStyle(.secondary)
+                TextField("写几句今天的记录…", text: $ruleNote, axis: .vertical)
+                    .lineLimit(3 ... 6)
+                    .padding(10)
+                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+            }
+
+            AsyncButton {
+                let text = ruleNote.trimmingCharacters(in: .whitespacesAndNewlines)
+                let content = "今天心情\(Labels.mood[ruleMood])。\(text)"
+                let extracted = try await store.call("/journal/extract", body: Payload(messages: [ChatMessage(role: "user", content: content)], date: store.today), as: JournalDraft.self)
+                draft = extracted
+                ruleNote = ""
+            } label: {
+                Label("整理并保存今日复盘", systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.wechat)
+            .disabled(ruleNote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+            if store.account?.aiAvailable == true {
+                Divider()
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("想用语音或对话复盘？").font(.subheadline.weight(.medium))
+                        Text("开启云端 AI 后可自由聊天、对话调整计划。").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        enablingAI = true
+                        Task {
+                            do {
+                                try await store.setCloudAI(true)
+                                error = nil
+                            } catch {
+                                self.error = error.localizedDescription
+                            }
+                            enablingAI = false
+                        }
+                    } label: {
+                        if enablingAI { ProgressView() } else { Text("开启 AI").font(.footnote.weight(.semibold)) }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(enablingAI)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.chatCard, in: RoundedRectangle(cornerRadius: 12))
     }
 
     private var composer: some View {

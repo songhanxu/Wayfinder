@@ -147,6 +147,7 @@ struct Adjustment: Codable, Identifiable {
 }
 
 struct Goal: Codable, Identifiable {
+    var generationSource: String?
     var id: String
     var title: String
     var why: String
@@ -461,6 +462,9 @@ struct AccountInfo: Codable {
     var loggedIn: Bool
     var role: String?
     var anonymous: Bool?
+    var smsAvailable: Bool?
+    var passwordRegistration: Bool?
+    var aiDecided: Bool?
     var aiAvailable: Bool?
     var aiConsent: Bool?
     var aiProvider: String?

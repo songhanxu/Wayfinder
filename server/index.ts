@@ -16,7 +16,7 @@ import { sendLoginCode, smsConfigured } from './sms.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DB_FILE, sql, tx } from './store/sqlite.ts';
 import { llmInfo } from './llm.ts';
-import { goalProgress, planGoal, suggestGoals } from './ai/goal.ts';
+import { goalProgress, planGoal, ruleSuggestions, suggestGoals } from './ai/goal.ts';
 import { applyJournal, companionReply, extractJournal, lightenTomorrow, newJournalId, reviewOpening, reviewWrapUp, setTaskReason } from './ai/journal.ts';
 import { applyPattern, findPatterns, goalFactors } from './ai/patterns.ts';
 import { nextRun } from './ai/schedule.ts';
@@ -112,6 +112,8 @@ route('GET', '/api/account', ({ auth }) => {
   privacyVersion: PRIVACY_VERSION,
   privacyAccepted: u.privacyAcceptedAt != null,
   authRequired: AUTH_REQUIRED,
+  smsAvailable: smsConfigured || !production,
+  passwordRegistration: true,
   smsDevMode: !production && !smsConfigured,
   identities: listIdentities(currentUserId()).map((i) => ({
     provider: i.provider,
@@ -281,6 +283,29 @@ route('POST', '/api/auth/sms/login', ({ body, auth }) => {
   });
 });
 
+// 仅升级已接受协议的当前访客，注册后设备标识和旧会话不再能访问账户。
+route('POST', '/api/auth/password/register', ({ body, auth }) => {
+  rateLimit('pw-register:' + auth.ip, 15, 3600_000);
+  const username = typeof body.username === 'string' ? body.username.trim().toLowerCase() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  if (!/^[a-z][a-z0-9_]{3,23}$/.test(username)) throw new HttpError(400, '账号需以字母开头，使用 4–24 位英文字母、数字或下划线');
+  if (password.trim().length < 8 || password.length > 128) throw new HttpError(400, '密码需为 8–128 位，首尾空格不计入最低长度');
+  return tx(sql(), () => {
+    const user = getUser(auth.userId);
+    if (!auth.token || !user?.anonymous || user.role !== 'user' || !user.privacyAcceptedAt || listIdentities(user.id).length) {
+      throw new HttpError(403, '请先以访客身份同意用户协议和隐私政策');
+    }
+    if (['admin', 'root', process.env.ADMIN_USERNAME?.trim().toLowerCase()].includes(username) || findUserByIdentity('password', username)) {
+      throw new HttpError(409, '该账号不可用，请换一个');
+    }
+    addIdentity(user.id, 'password', username, { password, verified: true });
+    makeRegistered(user.id);
+    revokeAllSessions(user.id);
+    const s = createSession(user.id, { client: auth.client, ip: auth.ip });
+    return { token: s.token, expiresAt: s.expiresAt, userId: user.id, created: true, claimed: true };
+  });
+});
+
 route('POST', '/api/auth/password/login', ({ body, auth }) => {
   const username = String(body.username || '').trim().toLowerCase();
   const password = String(body.password || '');
@@ -356,7 +381,13 @@ route('GET', '/api/public/records', ({ auth }) => {
 
 // ---------- 目标 ----------
 
-route('GET', '/api/goals/suggestions', () => suggestGoals());
+route('GET', '/api/goals/suggestions', ({ query }) => {
+  // 首次规划优先保证生成计划，不让自动加载的推荐占用唯一的并发请求或最后一次额度。
+  if (query.get('reservePlan') === '1' && (!db().goals.length || aiStatus(currentUserId()).aiRemaining === 1)) {
+    return ruleSuggestions();
+  }
+  return suggestGoals();
+});
 
 route('POST', '/api/goals', async ({ body }) => {
   const title = str(body.title, 200).trim();

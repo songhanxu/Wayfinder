@@ -14,7 +14,7 @@ const busy = new Set<string>();
 
 export function setAIConsent(id: string, enabled: boolean) {
   sql().prepare('UPDATE users SET ai_consent=?, ai_consent_at=? WHERE id=?')
-    .run(enabled ? consent : null, enabled ? new Date().toISOString() : null, id);
+    .run(enabled ? consent : 'declined:' + consent, new Date().toISOString(), id);
 }
 
 function usage(day: string, id: string) {
@@ -28,13 +28,15 @@ export function aiStatus(id: string) {
   const isAdmin = user?.role === 'admin';
   const day = today();
   const available = Boolean(process.env.LLM_API_KEY && provider);
-  const allowed = Boolean(user?.privacyAcceptedAt && sql().prepare('SELECT 1 FROM users WHERE id=? AND ai_consent=?').get(id,consent));
+  const choice = sql().prepare('SELECT ai_consent FROM users WHERE id=?').get(id)?.ai_consent;
+  const allowed = Boolean(user?.privacyAcceptedAt && choice === consent);
+  const aiDecided = allowed || choice === 'declined:' + consent;
   const global = usage(day,'*');
   const remaining = isAdmin
     ? null
     : (global.tokens >= tokenBudget ? 0 : Math.max(0, Math.min(
       (user?.anonymous ? guest : member) - usage(day,id).calls, total - global.calls)));
-  return { aiAvailable: available, aiProvider: provider, aiConsent: allowed, aiRemaining: remaining, aiUnlimited: isAdmin,
+  return { aiDecided, aiAvailable: available, aiProvider: provider, aiConsent: allowed, aiRemaining: remaining, aiUnlimited: isAdmin,
     enabled: available && allowed && (isAdmin || (remaining ?? 0) > 0) };
 }
 

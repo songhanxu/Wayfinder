@@ -676,3 +676,70 @@ test('quiet hours, persisted daily limits, weekly catch-up and dismissal cooldow
     });
   `],{env:{PATH:process.env.PATH,LUSHU_TEST:'1',DB_FILE:join(dir,'schedule.db'),DATA_FILE:join(dir,'schedule.json')}});
 });
+
+test('password registration upgrades only a consenting guest and keeps the first plan', async t => {
+  const {api,guest} = await start(t, {ADMIN_USERNAME:'operator', ADMIN_PASSWORD:'test-admin-pass'});
+  const register = 'auth/password/register';
+  const creds = {username:'First_User',password:'correct-test-password'};
+  await api(register,null,creds,'POST',401);
+  const fresh = await api('auth/anonymous',null,{});
+  await api(register,fresh.token,creds,'POST',403);
+  const a = await guest(), old = await guest(a.deviceId);
+  const info = await api('account',a.token);
+  assert.equal(info.passwordRegistration,true);
+  assert.equal(info.smsAvailable,false);
+  assert.equal(info.aiDecided,false);
+  await api('account/ai',a.token,{enabled:false,version:a.version});
+  assert.equal((await api('account',a.token)).aiDecided,true);
+  const deadline = new Date(Date.now()+28*86400000).toISOString().slice(0,10);
+  const goal = await api('goals',a.token,{title:'练习写作',deadline});
+  assert.equal(goal.generationSource,'rules');
+  await api(register,a.token,{...creds,password:'short'},'POST',400);
+  await api(register,a.token,{...creds,username:'operator'},'POST',409);
+  const account = await api(register,a.token,creds);
+  assert.equal(account.userId,a.userId);
+  for (const x of [a,old]) await api('account',x.token,null,'GET',401);
+  const user = await api('account',account.token);
+  assert.equal(user.role,'user');
+  assert.equal(user.loggedIn,true);
+  assert.equal(user.aiConsent,false);
+  assert.equal(user.aiDecided,true);
+  await api(register,account.token,{...creds,username:'another'},'POST',403);
+  const other = await guest(a.deviceId);
+  assert.notEqual(other.userId,a.userId);
+  await api(register,other.token,{...creds,username:'first_user'},'POST',409);
+  await api('auth/logout',account.token,{});
+  await api('auth/password/login',null,{...creds,password:'wrong-password'},'POST',401);
+  const login = await api('auth/password/login',null,creds);
+  const saved = (await api('state',login.token)).state.goals[0];
+  assert.equal(saved.id,goal.id);
+  assert.equal(saved.generationSource,'rules');
+  await api('account',login.token,null,'DELETE');
+  await api('auth/password/login',null,creds,'POST',401);
+});
+
+test('first goal uses the single guest AI call after explicit opt-in', async t => {
+  let calls = 0;
+  const model = createServer((req,res) => {
+    calls++;
+    const plan = {feasibility:{score:70}, milestones:[{title:'写作训练',weekly:[{title:'写一篇文章',weekday:3,estimateHours:1}]}]};
+    res.writeHead(200, {'Content-Type':'application/json'});
+    res.end(JSON.stringify({choices:[{message:{content:JSON.stringify(plan)}}]}));
+  });
+  model.listen(0,'127.0.0.1');
+  await once(model,'listening');
+  t.after(()=>model.close());
+  const {api,guest} = await start(t, {NODE_ENV:'development',AUTH_REQUIRED:'1',LLM_API_KEY:'mock',LLM_PROVIDER:'Test',
+    LLM_BASE_URL:'http://127.0.0.1:'+model.address().port, AI_GUEST_DAILY:'1'});
+  const a = await guest();
+  const consent = await api('account/ai',a.token,{enabled:true,version:a.version,provider:'Test'});
+  assert.ok(consent.aiDecided && consent.enabled);
+  await api('goals/suggestions?reservePlan=1',a.token);
+  assert.equal(calls,0);
+  const deadline = new Date(Date.now()+35*86400000).toISOString().slice(0,10);
+  const goal = await api('goals',a.token,{title:'练习写作',deadline});
+  assert.equal(calls,1);
+  assert.equal(goal.generationSource,'ai');
+  assert.equal(goal.milestones[0].title,'写作训练');
+  assert.equal((await api('account',a.token)).aiRemaining,0);
+});

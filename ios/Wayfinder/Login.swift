@@ -1,208 +1,164 @@
 import SwiftUI
 
-/// 支持手机号验证码登录与管理员账号密码登录
 struct PhoneLoginView: View {
-    private enum LoginMode: String, CaseIterable {
-        case sms = "手机号登录"
-        case password = "账号密码"
-    }
-
-    @EnvironmentObject var store: Store
+    var onTrial: (() -> Void)?
+    private enum Mode: String, CaseIterable { case login = "登录", register = "注册", sms = "短信登录" }
+    @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
-    @State private var mode: LoginMode = .password
-    @State private var phone = ""
-    @State private var code = ""
+    @State private var mode: Mode = .login
     @State private var username = ""
     @State private var password = ""
+    @State private var confirmation = ""
+    @State private var phone = ""
+    @State private var code = ""
     @State private var cooldown = 0
-    @State private var sending = false
-    @State private var logging = false
+    @State private var busy = false
     @State private var error: String?
-    @State private var devCode: String?
-    @State private var timer: Task<Void, Never>?
-    @FocusState private var field: Field?
+    @State private var agreed = false
+    @State private var doc: LegalView.Page?
 
-    private enum Field { case phone, code, username, password }
-
-    private var digits: String { phone.filter(\.isNumber) }
-    private var phoneOK: Bool { digits.count == 11 && digits.hasPrefix("1") }
-    private var codeOK: Bool { code.filter(\.isNumber).count == 6 }
-    private var passwordOK: Bool {
-        !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && password.count >= 8
+    private var accepted: Bool { store.account?.privacyAccepted == true }
+    private var canProceed: Bool { accepted || agreed }
+    private var validPhone: Bool { phone.count == 11 && phone.hasPrefix("1") }
+    private var registering: Bool { mode == .register }
+    private var valid: Bool {
+        if mode == .sms { return validPhone && code.count == 6 }
+        guard !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, password.count >= 8 else { return false }
+        return !registering || (password == confirmation && store.account?.passwordRegistration == true)
     }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(mode == .password ? "账号密码登录" : "手机号登录").font(.title2.bold())
-                        Text(mode == .password
-                             ? "使用服务端配置的管理员账号密码登录，数据跨设备同步。"
-                             : "没注册过的手机号会自动注册。登录后数据跟着账号走，换手机也不会丢。")
-                            .font(.subheadline).foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 12) {
+                        Image(systemName: "location.north.circle.fill").font(.system(size: 48)).foregroundStyle(Color.wechat)
+                        Text("欢迎使用路书").font(.title.bold())
+                        Text("把目标拆成每周计划，记下每天的进展。").foregroundStyle(.secondary).font(.subheadline)
                     }
-                    .padding(.vertical, 6)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets())
-
-                    Picker("登录方式", selection: $mode) {
-                        ForEach(LoginMode.allCases, id: \.self) { m in
-                            Text(m.rawValue).tag(m)
+                    .padding(.vertical, 16)
+                    Picker("账号", selection: $mode) {
+                        ForEach(Mode.allCases.filter { $0 != .sms || store.account?.smsAvailable != false }, id: \.self) {
+                            Text($0.rawValue).tag($0)
                         }
                     }
                     .pickerStyle(.segmented)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
-                    .onChange(of: mode) { _, _ in error = nil }
+                    .onChange(of: mode) { _, _ in error = nil; password = ""; confirmation = ""; code = "" }
                 }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
 
-                if mode == .password {
-                    Section {
-                        TextField("账号名", text: $username)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .focused($field, equals: .username)
-                        SecureField("密码（至少 8 位）", text: $password)
-                            .focused($field, equals: .password)
-                            .submitLabel(.go)
-                            .onSubmit {
-                                if passwordOK { Task { await loginWithPassword() } }
-                            }
-                    } footer: {
-                        if let error {
-                            Text(error).foregroundStyle(Color.alertRed)
-                        }
-                    }
-
-                    Section {
-                        Button {
-                            Task { await loginWithPassword() }
-                        } label: {
-                            HStack {
-                                Spacer()
-                                if logging { ProgressView().tint(.white) } else { Text("登录").bold() }
-                                Spacer()
-                            }
-                        }
-                        .listRowBackground(passwordOK ? Color.wechat : Color.wechat.opacity(0.4))
-                        .foregroundStyle(.white)
-                        .disabled(!passwordOK || logging)
-                    }
-                } else {
-                    Section {
+                Section {
+                    if mode == .sms {
                         HStack {
                             Text("+86").foregroundStyle(.secondary)
-                            TextField("手机号", text: $phone)
-                                .keyboardType(.numberPad)
-                                .textContentType(.telephoneNumber)
-                                .focused($field, equals: .phone)
-                                .onChange(of: phone) { _, v in
-                                    let d = String(v.filter(\.isNumber).prefix(11))
-                                    if d != v { phone = d }
-                                }
+                            TextField("手机号", text: $phone).keyboardType(.numberPad).textContentType(.telephoneNumber)
+                                .onChange(of: phone) { _, v in phone = String(v.filter(\.isNumber).prefix(11)); code = "" }
                         }
                         HStack {
-                            TextField("6 位验证码", text: $code)
-                                .keyboardType(.numberPad)
-                                .textContentType(.oneTimeCode)
-                                .focused($field, equals: .code)
-                                .onChange(of: code) { _, v in
-                                    let d = String(v.filter(\.isNumber).prefix(6))
-                                    if d != v { code = d }
-                                    if d.count == 6 && phoneOK { Task { await loginWithSMS() } }
-                                }
-                            Button {
-                                Task { await send() }
-                            } label: {
-                                if sending { ProgressView().controlSize(.small) } else { Text(cooldown > 0 ? "\(cooldown) 秒后重发" : "获取验证码") }
-                            }
-                            .disabled(!phoneOK || cooldown > 0 || sending)
-                            .foregroundStyle(phoneOK && cooldown == 0 ? Color.wechatInk : .secondary)
-                            .monospacedDigit()
+                            TextField("6 位验证码", text: $code).keyboardType(.numberPad).textContentType(.oneTimeCode)
+                                .onChange(of: code) { _, v in code = String(v.filter(\.isNumber).prefix(6)) }
+                            Button(cooldown > 0 ? "\(cooldown) 秒后重发" : "获取验证码") {
+                                Task { await perform(sendCode: true) }
+                            }.buttonStyle(.borderless).disabled(!validPhone || cooldown > 0 || !canProceed)
                         }
-                    } footer: {
-                        if let devCode {
-                            Text("服务器还没接短信服务，开发模式下验证码是 \(devCode)，已自动填好。")
-                        } else if let error {
-                            Text(error).foregroundStyle(Color.alertRed)
+                    } else {
+                        TextField("账号", text: $username).textContentType(.username)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        SecureField("密码", text: $password).textContentType(registering ? .newPassword : .password)
+                        if registering {
+                            SecureField("再次输入密码", text: $confirmation).textContentType(.newPassword)
                         }
                     }
-
-                    Section {
-                        Button {
-                            Task { await loginWithSMS() }
-                        } label: {
-                            HStack {
-                                Spacer()
-                                if logging { ProgressView().tint(.white) } else { Text("登录").bold() }
-                                Spacer()
-                            }
+                } footer: {
+                    if registering {
+                        if store.account?.passwordRegistration != true {
+                            Text("当前服务器尚未开放账号注册，可先试用。")
+                        } else {
+                            Text("账号以英文字母开头，限 4–24 位字母、数字或下划线。密码 8–128 位，暂不支持找回。注册后保留试用记录。")
+                            if !confirmation.isEmpty && confirmation != password { Text("两次密码不一致").foregroundStyle(Color.alertRed) }
                         }
-                        .listRowBackground(phoneOK && codeOK ? Color.wechat : Color.wechat.opacity(0.4))
-                        .foregroundStyle(.white)
-                        .disabled(!phoneOK || !codeOK || logging)
-                    } footer: {
-                        Text("现在这台设备上的数据会跟着第一次登录的手机号一起保留。")
+                    } else if mode == .sms {
+                        Text("新手机号验证后自动注册并保留试用记录。登录已有账号不会合并试用记录。")
+                    } else if store.state != nil {
+                        Text("登录已有账号不会合并试用记录。")
                     }
                 }
+
+                if !accepted {
+                    Section {
+                        Toggle("我已阅读并同意以下协议", isOn: $agreed).font(.subheadline)
+                        HStack {
+                            Button("用户协议") { doc = .terms }
+                            Button("隐私政策") { doc = .privacy }
+                        }.buttonStyle(.borderless).font(.subheadline)
+                    }
+                }
+                Section {
+                    if let error { Text(error).foregroundStyle(Color.alertRed).font(.footnote) }
+                    Button {
+                        Task { await perform() }
+                    } label: {
+                        Group {
+                            if busy { ProgressView().tint(.white) }
+                            else { Text(registering ? "注册并登录" : "登录").bold() }
+                        }.frame(maxWidth: .infinity).padding(.vertical, 14)
+                            .foregroundStyle(.white).background(Color.wechat, in: RoundedRectangle(cornerRadius: 13))
+                    }
+                    .disabled(!valid || !canProceed).opacity(valid && canProceed ? 1 : 0.45)
+                    if onTrial != nil {
+                        Button { Task { await perform(trial: true) } } label: {
+                            Text("先试用").frame(maxWidth: .infinity).padding(.vertical, 12)
+                        }.disabled(!canProceed)
+                        Text("访客记录保存在服务器，依靠本机凭证访问。换机前请先注册。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.borderless)
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+                .listRowSeparator(.hidden)
             }
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
-            .onAppear { field = mode == .password ? .username : .phone }
-            .onDisappear { timer?.cancel() }
-        }
-    }
-
-    private func send() async {
-        error = nil
-        sending = true
-        defer { sending = false }
-        do {
-            let r: SmsSendResult = try await store.api.request("/auth/sms/send", method: "POST", body: ["phone": digits])
-            devCode = r.devCode
-            if let c = r.devCode { code = c } else { field = .code }
-            startCooldown(r.cooldown ?? 60)
-        } catch {
-            self.error = error.localizedDescription
-        }
-    }
-
-    private func startCooldown(_ s: Int) {
-        cooldown = s
-        timer?.cancel()
-        timer = Task { @MainActor in
-            while cooldown > 0 && !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
-                cooldown -= 1
+            .scrollDismissesKeyboard(.interactively)
+            .disabled(busy)
+            .interactiveDismissDisabled(busy)
+            .sheet(item: $doc) { LegalView(page: $0) }
+            .toolbar {
+                if onTrial == nil {
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(busy) }
+                }
+            }
+            .task(id: cooldown) {
+                guard cooldown > 0 else { return }
+                do { try await Task.sleep(for: .seconds(1)); cooldown -= 1 } catch {}
             }
         }
     }
 
-    private func loginWithSMS() async {
+    private func perform(trial: Bool = false, sendCode: Bool = false) async {
+        guard !busy, canProceed else { return }
+        busy = true
         error = nil
-        logging = true
-        defer { logging = false }
-        do {
-            let r: LoginResult = try await store.api.request("/auth/sms/login", method: "POST", body: ["phone": digits, "code": code])
-            await store.signIn(token: r.token)
-            dismiss()
-        } catch {
-            self.error = error.localizedDescription
+        defer { busy = false }
+        if !accepted {
+            await store.acceptPrivacy()
+            guard accepted, store.state != nil else { error = store.error ?? "请重试"; return }
         }
-    }
-
-    private func loginWithPassword() async {
-        error = nil
-        logging = true
-        defer { logging = false }
+        if trial { onTrial?(); return }
         do {
-            let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
-            let r: LoginResult = try await store.api.request("/auth/password/login", method: "POST", body: ["username": cleanUser, "password": password])
-            await store.signIn(token: r.token)
-            dismiss()
-        } catch {
-            self.error = error.localizedDescription
-        }
+            if sendCode {
+                let result: SmsSendResult = try await store.api.request("/auth/sms/send", body: ["phone": phone])
+                cooldown = result.cooldown ?? 60
+                code = result.devCode ?? ""
+                return
+            }
+            guard valid else { return }
+            let path = mode == .sms ? "/auth/sms/login" : (registering ? "/auth/password/register" : "/auth/password/login")
+            let body = mode == .sms ? ["phone": phone, "code": code] : ["username": username, "password": password]
+            let result: LoginResult = try await store.api.request(path, body: body)
+            await store.signIn(token: result.token)
+            if onTrial == nil { dismiss() }
+        } catch { self.error = error.localizedDescription }
     }
 }

@@ -222,6 +222,7 @@ export async function planGoal(input: GoalInput, profile: Profile, generateJSON:
   if (plan) {
     return {
       ...base,
+      generationSource: 'ai',
       id: goalId,
       createdAt: now(),
       feasibility: plan.feasibility,
@@ -230,7 +231,7 @@ export async function planGoal(input: GoalInput, profile: Profile, generateJSON:
       tasks: plan.tasks,
     };
   }
-  return { ...base, id: goalId, createdAt: now(), tasks: base.tasks.map((t) => ({ ...t, goalId })) };
+  return { ...base, generationSource: 'rules', id: goalId, createdAt: now(), tasks: base.tasks.map((t) => ({ ...t, goalId })) };
 }
 
 const isDate = (v: unknown): v is string => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
@@ -374,7 +375,7 @@ export async function suggestGoals(): Promise<GoalSuggestion[]> {
 }
 
 /** 没有大模型时，按看重的事、职业、记忆里的关键词推荐 */
-function ruleSuggestions(): GoalSuggestion[] {
+export function ruleSuggestions(): GoalSuggestion[] {
   const s = db();
   const p = s.profile.permissions.useFinance ? s.profile : { ...s.profile, annualIncome: null, monthlyExpense: null };
   const text = [p.occupation, ...p.priorities, ...p.skills, ...s.memory.filter((m) => m.aiUsable && (p.permissions.useJournal || m.source !== 'journal')).map((m) => m.content)].join(' ');

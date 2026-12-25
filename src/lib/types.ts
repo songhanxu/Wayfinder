@@ -113,6 +113,7 @@ export interface Adjustment {
 }
 
 export interface Goal {
+  generationSource?: 'ai' | 'rules';
   plannedThrough?: string;
   id: ID;
   title: string;

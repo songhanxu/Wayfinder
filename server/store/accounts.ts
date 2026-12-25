@@ -4,7 +4,7 @@ import { createHash, randomBytes, randomInt, scryptSync, timingSafeEqual } from 
 import { setting, setSetting, sql, tx } from './sqlite.ts';
 
 /** 隐私政策、用户协议的版本号；改了内容就改这里，用户需要重新同意 */
-export const PRIVACY_VERSION = '2026-12-19';
+export const PRIVACY_VERSION = '2026-12-25';
 
 export type Provider = 'phone' | 'email' | 'password' | 'wechat' | 'wechat_mp' | 'apple';
 export type CodePurpose = 'login' | 'bind' | 'reset_password';
@@ -231,6 +231,7 @@ export function bootstrapPasswordAccount(rawUsername?: string, rawPassword?: str
   return tx(sql(), () => {
     const existing = findUserByIdentity('password', username);
     if (existing) {
+      if (existing.role !== 'admin') throw new Error('管理员账号与普通用户重名，请更换 ADMIN_USERNAME');
       setPassword(existing.id, 'password', username, password);
       makeRegistered(existing.id);
       setUserRole(existing.id, 'admin');

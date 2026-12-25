@@ -71,7 +71,7 @@ struct TodayView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(DateUtil.label(store.today)) \(DateUtil.weekday(store.today))").font(.subheadline).foregroundStyle(.secondary)
                 Text("\(greeting())，\(s.profile.name.isEmpty ? "朋友" : s.profile.name)").font(.title2.bold())
-                if !store.llm.enabled { Tag(text: "离线模式 · 本地规则引擎").padding(.top, 2) }
+                if !store.llm.enabled { Tag(text: "规则模式").padding(.top, 2) }
             }
             .padding(.top, 4)
             .listRowBackground(Color.clear)

@@ -94,29 +94,41 @@ struct NewGoalSheet: View {
             Form {
                 Section {
                     TextField("越具体越好，例如“12 周后的雅思考到 7 分”", text: $title, axis: .vertical).lineLimit(2 ... 4)
-                } header: { Text("你想达成什么") }
-                Section {
-                    if let list = suggestions {
-                        ForEach(list, id: \.self) { x in
-                            Button {
-                                title = x.title
-                                fixed = x.deadlineType == "fixed"
-                                deadline = Calendar.current.date(byAdding: .day, value: x.weeks * 7, to: Date()) ?? deadline
-                            } label: {
-                                HStack {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(x.title).foregroundStyle(.primary)
-                                        ReviewMarkdown.inline(x.reason).font(.footnote).foregroundStyle(.secondary)
+                } header: { Text("你想达成什么") } footer: {
+                    if store.account?.aiAvailable != true {
+                        Text("云端 AI 暂不可用，将按规则生成计划。")
+                    } else if store.account?.aiConsent != true {
+                        Text("当前按规则生成计划，可在“我的”开启云端 AI。")
+                    } else if !store.llm.enabled {
+                        Text("当前 AI 额度已用完，将按规则生成计划。")
+                    } else {
+                        Text("优先使用云端 AI，若生成失败将使用规则方案。")
+                    }
+                }
+                if suggestions?.isEmpty != true {
+                    Section {
+                        if let list = suggestions {
+                            ForEach(list, id: \.self) { x in
+                                Button {
+                                    title = x.title
+                                    fixed = x.deadlineType == "fixed"
+                                    deadline = Calendar.current.date(byAdding: .day, value: x.weeks * 7, to: Date()) ?? deadline
+                                } label: {
+                                    HStack {
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(x.title).foregroundStyle(.primary)
+                                            ReviewMarkdown.inline(x.reason).font(.footnote).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        if title == x.title { Image(systemName: "checkmark").foregroundStyle(Color.wechat) }
                                     }
-                                    Spacer()
-                                    if title == x.title { Image(systemName: "checkmark").foregroundStyle(Color.wechat) }
                                 }
                             }
+                        } else {
+                            HStack { ProgressView(); Text("正在根据你的情况推荐…").foregroundStyle(.secondary) }
                         }
-                    } else {
-                        HStack { ProgressView(); Text("正在根据你的情况推荐…").foregroundStyle(.secondary) }
-                    }
-                } header: { Text("根据你的情况推荐") }
+                    } header: { Text("根据你的情况推荐") }
+                }
                 Section {
                     TextField("为什么想达成它（可选）", text: $why)
                 } footer: { Text("在你动摇的时候，我会用它提醒你。") }
@@ -132,7 +144,9 @@ struct NewGoalSheet: View {
                     Text(fixed ? "考试、比赛这类日子不能改。落后时我会帮你缩小范围、保住核心任务，而不是往后推。每周投入按工作忙的时候算。" : "落后时可以把截止日往后顺延。每周投入按工作忙的时候算。")
                 }
             }
-            .task { suggestions = (try? await store.api.request("/goals/suggestions", as: [GoalSuggestion].self)) ?? [] }
+            .task {
+                suggestions = (try? await store.api.request("/goals/suggestions?reservePlan=1", as: [GoalSuggestion].self)) ?? []
+            }
             .navigationTitle("新目标")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -183,6 +197,9 @@ struct GoalDetailView: View {
                     }
                     .padding(.vertical, 4)
                 } footer: {
+                    if let source = g.generationSource {
+                        Text(source == "ai" ? "初始计划由云端 AI 生成" : "初始计划按规则生成")
+                    }
                     if !g.why.isEmpty { Text("因为：\(g.why)") }
                 }
 

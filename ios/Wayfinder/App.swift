@@ -58,16 +58,24 @@ struct RootView: View {
     @State private var splashPlayed = false
     @State private var splashGone = false
 
-    private var loaded: Bool { store.state != nil || store.account?.privacyAccepted == false || store.error != nil }
+    @AppStorage("trialUserID") private var trialUserID = ""
+    @State private var legacyChoice: String?
+
+    private var loaded: Bool { store.account?.anonymous == true || store.state != nil || store.account?.privacyAccepted == false || store.error != nil }
     private var readyToDismissSplash: Bool { splashPlayed && loaded }
 
     var body: some View {
         ZStack {
             Group {
-                if store.account?.privacyAccepted == false {
+                if let info = store.account, info.anonymous == true, trialUserID != info.userId {
+                    PhoneLoginView(onTrial: { trialUserID = info.userId })
+                } else if store.account?.privacyAccepted == false {
                     PrivacyGateView()
                 } else if let s = store.state {
-                    if s.profile.name.isEmpty && s.goals.isEmpty && s.journals.isEmpty {
+                    if let info = store.account, info.aiAvailable == true, info.aiConsent != true,
+                       info.aiDecided != true, info.aiDecided != nil || legacyChoice != info.userId {
+                        AIChoiceView(info: info) { legacyChoice = info.userId }
+                    } else if s.profile.name.isEmpty && s.goals.isEmpty && s.journals.isEmpty {
                         WelcomeView()
                     } else {
                         tabs
@@ -86,6 +94,9 @@ struct RootView: View {
         }
         .environmentObject(router)
         .task { await store.start() }
+        .onChange(of: store.loggedIn) { _, loggedIn in
+            if loggedIn { trialUserID = "" }
+        }
         .task(id: readyToDismissSplash) {
             guard readyToDismissSplash, !splashGone else { return }
             if !reduceMotion {
@@ -152,7 +163,6 @@ struct WelcomeView: View {
     @State private var name = ""
     @State private var occupation = ""
     @State private var weeklyHours = 6.0
-    @State private var loggingIn = false
     @FocusState private var focusedField: Field?
 
     private enum Field { case name, occupation }
@@ -169,7 +179,6 @@ struct WelcomeView: View {
                 }
             }
             .background(Color(.systemGroupedBackground).ignoresSafeArea())
-            .sheet(isPresented: $loggingIn) { PhoneLoginView() }
         }
     }
 
@@ -225,14 +234,6 @@ struct WelcomeView: View {
                         Text("先看看示例")
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(.secondary)
-                    }
-                    Text("·").foregroundStyle(.tertiary)
-                    Button {
-                        loggingIn = true
-                    } label: {
-                        Text("已有账号？登录")
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(Color.wechatInk)
                     }
                 }
                 .padding(.top, 2)
@@ -401,5 +402,49 @@ struct RouteChart: View {
         .chartLegend(position: .bottom, alignment: .leading)
         .frame(height: 150)
         .accessibilityLabel("计划进度与实际进度对比")
+    }
+}
+
+private struct AIChoiceView: View {
+    @EnvironmentObject private var store: Store
+    let info: AccountInfo
+    let completed: () -> Void
+    @State private var saving = false
+    @State private var error: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                Image(systemName: "sparkles").font(.largeTitle).foregroundStyle(Color.wechat)
+                Text("要让 AI 帮你规划吗？").font(.title.bold())
+                Text("从第一个目标开始，AI 会结合你的背景、截止日期和每周空闲时间，帮你安排每个阶段的任务。")
+                Text("开启后，路书会按需将对话、画像、目标、习惯，以及你授权使用的记忆、复盘和财务信息发送给 \(info.aiProvider ?? "模型服务商")。")
+                Text("选择规则模式时，服务器按固定规则生成计划，不向模型服务商发送信息。之后可在“我的”中更改。")
+                    .foregroundStyle(.secondary)
+                if let error { Text(error).foregroundStyle(Color.alertRed) }
+                Button { choose(true) } label: {
+                    Text("同意并开启云端 AI").bold().frame(maxWidth: .infinity).padding(.vertical, 14)
+                }
+                .foregroundStyle(.white).background(Color.wechat, in: RoundedRectangle(cornerRadius: 14))
+                Button("先用规则模式") { choose(false) }.frame(maxWidth: .infinity)
+                    .foregroundStyle(Color.wechatInk)
+                if saving { ProgressView().frame(maxWidth: .infinity) }
+            }
+            .padding(26).padding(.top, 40)
+        }
+        .disabled(saving)
+    }
+
+    private func choose(_ enabled: Bool) {
+        guard !saving else { return }
+        saving = true
+        Task {
+            defer { saving = false }
+            do {
+                try await store.setCloudAI(enabled)
+                if let failure = store.error { error = failure; return }
+                completed()
+            } catch { self.error = error.localizedDescription }
+        }
     }
 }

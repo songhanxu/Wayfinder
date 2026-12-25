@@ -69,7 +69,7 @@ struct ProfileView: View {
                                 HStack(spacing: 12) {
                                     iconBadge("iphone", .wechat)
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text("登录账号").foregroundStyle(.primary)
+                                        Text("登录或注册").foregroundStyle(.primary)
                                         Text("登录后数据跟着账号走，换手机也不会丢").font(.footnote).foregroundStyle(.secondary)
                                     }
                                     Spacer()
@@ -293,12 +293,12 @@ private struct AISettingsView: View {
                             LabeledContent("今日剩余调用", value: (info.aiUnlimited == true || info.role == "admin") ? "不限次" : "\(info.aiRemaining ?? 0) 次")
                         }
                     }
-                    LabeledContent("当前分析方式", value: store.llm.enabled ? "云端智能分析" : "本地规则分析")
+                    LabeledContent("当前分析方式", value: store.llm.enabled ? "云端智能分析" : "规则分析")
                 } header: {
                     Text("云端分析")
                 } footer: {
                     if let info = store.account, info.aiAvailable == true {
-                        Text("开启后，将按需向 \(info.aiProvider ?? "模型服务商") 发送对话、画像、目标、习惯及已授权的记忆、复盘和财务信息。可随时关闭，改用本地规则分析。")
+                        Text("开启后，将按需向 \(info.aiProvider ?? "模型服务商") 发送对话、画像、目标、习惯及已授权的记忆、复盘和财务信息。可随时关闭，改用规则分析。")
                     }
                 }
 

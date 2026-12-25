@@ -410,6 +410,91 @@ route('GET', '/api/goals/suggestions', ({ query }) => {
   return suggestGoals();
 });
 
+route('POST', '/api/goals/preview', async ({ body }) => {
+  const title = str(body.title, 200).trim();
+  if (!title) throw new HttpError(400, '请填写目标');
+  if (!isDate(body.deadline) || body.deadline <= today()) throw new HttpError(400, '请选择一个未来的截止日期');
+  const deadlineType = body.deadlineType === 'fixed' || body.deadlineType === 'flexible' ? body.deadlineType : undefined;
+  return planGoal({ title, why: str(body.why, 500), deadline: body.deadline, deadlineType, weeklyHours: Number(body.weeklyHours) || undefined }, db().profile);
+});
+
+route('POST', '/api/goals/confirm', ({ body }) => {
+  const title = str(body.title, 200).trim();
+  if (!title) throw new HttpError(400, '请填写目标');
+  if (!isDate(body.deadline) || body.deadline <= today()) throw new HttpError(400, '请选择一个未来的截止日期');
+  const goalId = uid('g_');
+  const deadlineType = body.deadlineType === 'fixed' ? 'fixed' : 'flexible';
+  const weeklyHours = Math.max(1, Math.min(40, Number(body.weeklyHours) || db().profile.weeklyHours || 6));
+  const rawMilestones = Array.isArray(body.milestones) ? body.milestones : [];
+  const milestoneMap = new Map<string, string>();
+  const milestones = rawMilestones.slice(0, 8).map((m: Record<string, unknown>) => {
+    const nextId = uid('m_');
+    if (typeof m?.id === 'string') milestoneMap.set(m.id, nextId);
+    const start = isDate(m?.start) ? m.start : today();
+    const end = isDate(m?.end) && m.end >= start ? (m.end > body.deadline ? body.deadline : m.end) : body.deadline;
+    return {
+      id: nextId,
+      title: str(m?.title, 80) || '阶段',
+      level: 'phase' as const,
+      start,
+      end,
+      ...(Array.isArray(m?.weekly) ? { weekly: m.weekly } : {}),
+      ...(Array.isArray(m?.oneOff) ? { oneOff: m.oneOff } : {}),
+    };
+  });
+  if (!milestones.length) {
+    milestones.push({ id: uid('m_'), title: '推进阶段', level: 'phase', start: today(), end: body.deadline });
+  }
+  const rawTasks = Array.isArray(body.tasks) ? body.tasks : [];
+  const tasks = rawTasks
+    .filter((t: Record<string, unknown>) => t && str(t.title, 200).trim())
+    .slice(0, 160)
+    .map((t: Record<string, unknown>) => {
+      let due = isDate(t.due) ? t.due : today();
+      if (deadlineType === 'fixed' && due > body.deadline) due = body.deadline;
+      const mapped = typeof t.milestoneId === 'string' ? milestoneMap.get(t.milestoneId) : undefined;
+      const fallbackMs = milestones.find((m) => due >= m.start && due <= m.end) || milestones[milestones.length - 1];
+      return {
+        id: uid('t_'),
+        goalId,
+        milestoneId: mapped || fallbackMs.id,
+        title: str(t.title, 200).trim(),
+        due,
+        estimateHours: Math.max(0.25, Math.min(8, Number(t.estimateHours) || 1)),
+        status: 'todo' as const,
+      };
+    })
+    .sort((a, b) => a.due.localeCompare(b.due));
+  const f = (body.feasibility && typeof body.feasibility === 'object' ? body.feasibility : {}) as Record<string, unknown>;
+  const goal = {
+    id: goalId,
+    title,
+    why: str(body.why, 500),
+    horizon: (['short', 'mid', 'long'].includes(String(body.horizon)) ? body.horizon : 'mid') as 'short' | 'mid' | 'long',
+    deadline: body.deadline,
+    deadlineType: deadlineType as 'fixed' | 'flexible',
+    status: 'active' as const,
+    weeklyHours,
+    createdAt: today(),
+    feasibility: {
+      score: Math.max(0, Math.min(100, Math.round(Number(f.score) || 70))),
+      verdict: str(f.verdict, 120) || '可以开始，按实际进度再调整',
+      strengths: Array.isArray(f.strengths) ? f.strengths.map((x) => str(x, 200)).filter(Boolean).slice(0, 6) : [],
+      gaps: Array.isArray(f.gaps) ? f.gaps.map((x) => str(x, 200)).filter(Boolean).slice(0, 6) : [],
+      risks: Array.isArray(f.risks) ? f.risks.map((x) => str(x, 200)).filter(Boolean).slice(0, 6) : [],
+    },
+    keywords: Array.isArray(body.keywords) ? body.keywords.map((x: unknown) => str(x, 30)).filter(Boolean).slice(0, 12) : [],
+    generationSource: (body.generationSource === 'ai' ? 'ai' : 'rules') as 'ai' | 'rules',
+    milestones,
+    tasks,
+    adjustments: [],
+  };
+  db().goals.unshift(goal);
+  scan();
+  save();
+  return goal;
+});
+
 route('POST', '/api/goals', async ({ body }) => {
   const title = str(body.title, 200).trim();
   if (!title) throw new HttpError(400, '请填写目标');
@@ -440,6 +525,38 @@ route('PATCH', '/api/goals/:id', ({ params, body }) => {
   const g = goalOf(params.id);
   if (['active', 'paused', 'done'].includes(body.status)) g.status = body.status;
   if (body.deadlineType === 'fixed' || body.deadlineType === 'flexible') g.deadlineType = body.deadlineType;
+  if (typeof body.title === 'string' && body.title.trim()) g.title = str(body.title, 200).trim();
+  if (typeof body.why === 'string') g.why = str(body.why, 500).trim();
+  if (isDate(body.deadline)) {
+    if (body.deadline <= today() && body.deadline !== g.deadline) throw new HttpError(400, '请选择一个未来的截止日期');
+    g.deadline = body.deadline;
+  }
+  if (body.weeklyHours !== undefined) {
+    const h = Number(body.weeklyHours);
+    if (!Number.isFinite(h) || h < 1 || h > 40) throw new HttpError(400, '每周投入需在 1–40 小时之间');
+    g.weeklyHours = h;
+  }
+  scan();
+  save();
+  return g;
+});
+
+route('POST', '/api/goals/:id/regenerate', async ({ params }) => {
+  const g = goalOf(params.id);
+  if (g.deadline <= today()) throw new HttpError(400, '目标截止日已过，请先调整截止日期再重新生成');
+  const next = await planGoal({ title: g.title, why: g.why, deadline: g.deadline, deadlineType: g.deadlineType, weeklyHours: g.weeklyHours }, db().profile);
+  const doneTasks = g.tasks.filter((t) => t.status === 'done');
+  const firstMs = next.milestones[0]?.id || '';
+  for (const dt of doneTasks) {
+    dt.goalId = g.id;
+    dt.milestoneId = next.milestones.find((m) => dt.due >= m.start && dt.due <= m.end)?.id || firstMs;
+  }
+  for (const nt of next.tasks) nt.goalId = g.id;
+  g.feasibility = next.feasibility;
+  g.keywords = next.keywords;
+  g.generationSource = next.generationSource;
+  g.milestones = next.milestones;
+  g.tasks = [...doneTasks, ...next.tasks].sort((a, b) => a.due.localeCompare(b.due));
   scan();
   save();
   return g;
@@ -455,6 +572,10 @@ route('PATCH', '/api/goals/:id/tasks/:tid', ({ params, body }) => {
     if (body.status !== 'done') t.evidence = undefined;
   }
   if (body.title !== undefined) t.title = str(body.title, 200) || t.title;
+  if (body.estimateHours !== undefined) {
+    const h = Number(body.estimateHours);
+    if (Number.isFinite(h) && h >= 0.25 && h <= 8) t.estimateHours = h;
+  }
   if (isDate(body.due)) {
     if (g.deadlineType === 'fixed' && body.due > g.deadline) {
       throw new HttpError(400, `固定截止日目标的任务不能排在截止日（${g.deadline}）之后`);
@@ -463,6 +584,17 @@ route('PATCH', '/api/goals/:id/tasks/:tid', ({ params, body }) => {
     const m = g.milestones.find((x) => t.due >= x.start && t.due <= x.end) || g.milestones[g.milestones.length - 1];
     if (m) t.milestoneId = m.id;
   }
+  g.tasks.sort((a, b) => a.due.localeCompare(b.due));
+  scan();
+  save();
+  return g;
+});
+
+route('DELETE', '/api/goals/:id/tasks/:tid', ({ params }) => {
+  const g = goalOf(params.id);
+  const before = g.tasks.length;
+  g.tasks = g.tasks.filter((x) => x.id !== params.tid);
+  if (g.tasks.length === before) throw notFound('任务');
   scan();
   save();
   return g;
@@ -595,6 +727,30 @@ route('POST', '/api/journal/reply', async ({ body,emit }) => {
   const nextSnap = snapshot();
   if (snap!==nextSnap) scan();
   return { reply, previewId, ...(snap !== nextSnap ? { created: '1' } : {}) };
+});
+
+route('DELETE', '/api/journal/draft', ({ query }) => {
+  const d = isDate(query.get('date')) ? query.get('date')! : today();
+  clearChatDraft(d);
+  return { ok: true, date: d };
+});
+
+route('PATCH', '/api/journal/:id', ({ params, body }) => {
+  const s = db();
+  const j = s.journals.find((x) => x.id === params.id);
+  if (!j) throw notFound('日记');
+  if (typeof body.summary === 'string') j.summary = str(body.summary, 1000);
+  if (body.mood !== undefined) {
+    const m = Math.min(5, Math.max(1, Number(body.mood) || j.mood));
+    j.mood = m;
+    const labels = ['', '很低落', '有点低落', '平静', '不错', '很好'];
+    j.moodLabel = labels[m] || j.moodLabel;
+  }
+  if (Array.isArray(body.events)) {
+    j.events = body.events.map((x: unknown) => str(x, 300)).filter(Boolean).slice(0, 10);
+  }
+  save();
+  return j;
 });
 
 route('POST', '/api/journal/extract', async ({ body }) => {

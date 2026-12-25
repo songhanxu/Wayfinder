@@ -31,11 +31,20 @@ struct PhoneLoginView: View {
         NavigationStack {
             Form {
                 Section {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Image(systemName: "location.north.circle.fill").font(.system(size: 48)).foregroundStyle(Color.wechat)
-                        Text("欢迎使用路书").font(.title.bold())
-                        Text("把目标拆成每周计划，记下每天的进展。").foregroundStyle(.secondary).font(.subheadline)
+                    VStack(spacing: 10) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(Color.wechat.opacity(0.14))
+                                .frame(width: 64, height: 64)
+                            Image(systemName: "location.north.circle.fill")
+                                .font(.system(size: 36))
+                                .foregroundStyle(Color.wechat)
+                        }
+                        Text("路书").font(.caption.weight(.semibold)).foregroundStyle(Color.wechatInk)
+                        Text("把目标走到终点").font(.title.bold())
+                        Text("从一个目标，到每天做得到的行动。").foregroundStyle(.secondary).font(.subheadline)
                     }
+                    .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
                     Picker("账号", selection: $mode) {
                         ForEach(Mode.allCases.filter { $0 != .sms || store.account?.smsAvailable != false }, id: \.self) {
@@ -76,7 +85,15 @@ struct PhoneLoginView: View {
                         if store.account?.passwordRegistration != true {
                             Text("当前服务器尚未开放账号注册，可先试用。")
                         } else {
-                            Text("账号以英文字母开头，限 4–24 位字母、数字或下划线。密码 8–128 位，暂不支持找回。注册后保留试用记录。")
+                            let strong = password.count >= 8 && password.contains(where: \.isLetter) && password.contains(where: \.isNumber)
+                            if !password.isEmpty {
+                                Label(
+                                    password.count < 8 ? "密码还需至少 \(8 - password.count) 位" : (strong ? "密码强度良好" : "已满足最低长度，建议组合字母与数字"),
+                                    systemImage: password.count >= 8 ? "checkmark.circle.fill" : "info.circle"
+                                )
+                                .foregroundStyle(password.count >= 8 ? Color.wechatInk : Color.amber)
+                            }
+                            Text("账号以英文字母开头，限 4–24 位字母、数字或下划线。密码 8–128 位，注册后保留试用记录。")
                             if !confirmation.isEmpty && confirmation != password { Text("两次密码不一致").foregroundStyle(Color.alertRed) }
                         }
                     } else if mode == .sms {
@@ -91,8 +108,13 @@ struct PhoneLoginView: View {
                         Toggle("我已阅读并同意以下协议", isOn: $agreed).font(.subheadline)
                         HStack {
                             Button("用户协议") { doc = .terms }
+                            Text("·").foregroundStyle(.tertiary)
                             Button("隐私政策") { doc = .privacy }
                         }.buttonStyle(.borderless).font(.subheadline)
+                    } footer: {
+                        if !agreed {
+                            Text("请先勾选同意《用户协议》和《隐私政策》，即可登录、注册或直接体验。").foregroundStyle(Color.amber)
+                        }
                     }
                 }
                 Section {
@@ -109,9 +131,9 @@ struct PhoneLoginView: View {
                     .disabled(!valid || !canProceed).opacity(valid && canProceed ? 1 : 0.45)
                     if onTrial != nil {
                         Button { Task { await perform(trial: true) } } label: {
-                            Text("先试用").frame(maxWidth: .infinity).padding(.vertical, 12)
+                            Text("先体验一下").font(.subheadline.weight(.medium)).frame(maxWidth: .infinity).padding(.vertical, 12)
                         }.disabled(!canProceed)
-                        Text("访客记录保存在服务器，依靠本机凭证访问。换机前请先注册。")
+                        Text("访客记录保存在服务器，依靠本机凭证访问。换机前可在「我的」里升级正式账号。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }

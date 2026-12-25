@@ -793,3 +793,42 @@ test('phase 1 fixes: no fabricated profile, valid short-horizon milestones, task
   const relogin = await api('auth/password/login', null, { username: 'phase1_user', password: 'new-password-456' });
   assert.ok(relogin.token);
 });
+
+test('phase 2 workflows: goal preview/confirm, full goal/task edit & delete, regenerate, draft clear and journal edit', async t => {
+  const {api,guest} = await start(t);
+  const a = await guest();
+  const deadline = new Date(Date.now() + 28 * 86400000).toISOString().slice(0, 10);
+
+  // 1. 预览不落库，确认后按编辑后的任务落库
+  const preview = await api('goals/preview', a.token, { title: '准备面试', deadline, deadlineType: 'flexible', weeklyHours: 6 });
+  assert.ok(preview.tasks.length >= 2);
+  assert.equal((await api('state', a.token)).state.goals.length, 0);
+  const trimmed = { ...preview, tasks: preview.tasks.slice(0, 2) };
+  const confirmed = await api('goals/confirm', a.token, trimmed);
+  assert.equal(confirmed.tasks.length, 2);
+  assert.equal((await api('state', a.token)).state.goals.length, 1);
+
+  // 2. 编辑目标与单条任务 + 删除单条任务 + 重新生成保留已完成任务
+  const newDeadline = new Date(Date.now() + 42 * 86400000).toISOString().slice(0, 10);
+  const updatedGoal = await api(`goals/${confirmed.id}`, a.token, { title: '拿下理想 Offer', why: '职业跃迁', deadline: newDeadline, weeklyHours: 8 }, 'PATCH');
+  assert.equal(updatedGoal.title, '拿下理想 Offer');
+  assert.equal(updatedGoal.weeklyHours, 8);
+  const firstTask = updatedGoal.tasks[0];
+  const secondTask = updatedGoal.tasks[1];
+  await api(`goals/${confirmed.id}/tasks/${firstTask.id}`, a.token, { title: '打磨简历 v2', estimateHours: 1.5, status: 'done' }, 'PATCH');
+  const afterDel = await api(`goals/${confirmed.id}/tasks/${secondTask.id}`, a.token, null, 'DELETE');
+  assert.equal(afterDel.tasks.length, 1);
+  const regen = await api(`goals/${confirmed.id}/regenerate`, a.token, {});
+  assert.ok(regen.tasks.some((x) => x.title === '打磨简历 v2' && x.status === 'done'));
+  assert.ok(regen.tasks.length > 1);
+
+  // 3. 清空当日对话草稿 + 编辑历史日记
+  const todayStr = new Date().toISOString().slice(0, 10);
+  await api('journal/reply', a.token, { messages: [{ role: 'user', content: '随便聊聊' }], date: todayStr }, 'POST', 503);
+  await api(`journal/draft?date=${todayStr}`, a.token, null, 'DELETE');
+  assert.equal((await api(`review/opening?date=${todayStr}`, a.token)).messages, undefined);
+  const saved = await api('journal', a.token, { date: todayStr, messages: [{ role: 'user', content: '今天学习了' }], summary: '初版摘要', mood: 3, stress: 2 });
+  const patched = await api(`journal/${saved.entry.id}`, a.token, { summary: '修订后的复盘摘要', mood: 5 }, 'PATCH');
+  assert.equal(patched.summary, '修订后的复盘摘要');
+  assert.equal(patched.mood, 5);
+});

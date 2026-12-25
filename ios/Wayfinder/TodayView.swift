@@ -4,6 +4,8 @@ struct TodayView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var router: Router
     @State private var showStreakSheet = false
+    @State private var creatingGoal = false
+    @State private var presetGoalTitle = ""
 
     var body: some View {
         NavigationStack {
@@ -62,15 +64,32 @@ struct TodayView: View {
                         }
                     )
                 }
+                .sheet(isPresented: $creatingGoal) {
+                    NewGoalSheet(initialTitle: presetGoalTitle)
+                }
             }
         }
     }
 
     private func header(_ s: AppState) -> some View {
-        Section {
+        let active = s.goals.filter { $0.status == "active" }
+        let dueToday = active.flatMap { $0.activeTasks.filter { $0.status == .todo && $0.due <= store.today } }
+        let estHours = dueToday.reduce(0.0) { $0 + $1.estimateHours }
+        return Section {
             VStack(alignment: .leading, spacing: 4) {
                 Text("\(DateUtil.label(store.today)) \(DateUtil.weekday(store.today))").font(.subheadline).foregroundStyle(.secondary)
                 Text("\(greeting())，\(s.profile.name.isEmpty ? "朋友" : s.profile.name)").font(.title2.bold())
+                if !active.isEmpty {
+                    if !dueToday.isEmpty {
+                        Text("今天还有 \(dueToday.count) 件事 · 预计 \(estHours.formatted()) 小时")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("今天的待办都清完了，可以看看本周后续安排")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.wechatInk)
+                    }
+                }
                 if !store.llm.enabled { Tag(text: "规则模式").padding(.top, 2) }
             }
             .padding(.top, 4)
@@ -84,6 +103,14 @@ struct TodayView: View {
         for j in s.journals { dates.insert(j.date) }
         for h in s.habits {
             for log in h.logs where log.done { dates.insert(log.date) }
+        }
+        // 已完成的计划任务也计入连续坚持天数
+        for g in s.goals {
+            for t in g.tasks where t.status == .done {
+                if let doneAt = t.doneAt, !doneAt.isEmpty {
+                    dates.insert(String(doneAt.prefix(10)))
+                }
+            }
         }
         return dates
     }
@@ -137,22 +164,48 @@ struct TodayView: View {
         let active = s.goals.filter { $0.status == "active" }
         if active.isEmpty {
             Section {
-                VStack(spacing: 8) {
-                    Text("还没有目标").font(.headline)
-                    Text("告诉我你正在准备的事，比如一场考试。我会排出每周做得到的计划，落后时帮你重新调整。")
+                VStack(spacing: 12) {
+                    Text("你最近最想完成什么？").font(.headline)
+                    Text("选一个方向或自定义目标，路书会按你的每周可用时间拆成每天做得到的行动。")
                         .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                    Button("设定第一个目标") { router.tab = .goals }.buttonStyle(.borderedProminent)
+                    Button {
+                        presetGoalTitle = ""
+                        creatingGoal = true
+                    } label: {
+                        Text("设定第一个目标").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+                        ForEach(["学习新技能", "准备跳槽", "改善身体状态", "完成储蓄计划"], id: \.self) { preset in
+                            Button {
+                                presetGoalTitle = preset
+                                creatingGoal = true
+                            } label: {
+                                Text(preset)
+                                    .font(.footnote.weight(.medium))
+                                    .foregroundStyle(.primary)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 8)
+                                    .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
                 }
-                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                .frame(maxWidth: .infinity).padding(.vertical, 10)
             }
         } else {
             let ws = DateUtil.weekStart(store.today)
             let we = DateUtil.add(ws, days: 6)
+            let tomorrow = DateUtil.add(store.today, days: 1)
             let tasks = weekTasks(active, from: ws, to: we)
             let done = tasks.filter { $0.1.status == .done }.count
             let open = tasks.filter { $0.1.status == .todo }
             let next = open.first { $0.1.due <= store.today } ?? open.first
             let multi = Set(tasks.map { $0.0.id }).count > 1
+            let todayOthers = tasks.filter { $0.1.id != next?.1.id && $0.1.due <= store.today }
+            let laterWeek = tasks.filter { $0.1.id != next?.1.id && $0.1.due > store.today }
+
             Section {
                 if let g = focusGoal(s) {
                     Button {
@@ -160,36 +213,80 @@ struct TodayView: View {
                         router.tab = .goals
                     } label: {
                         let left = DateUtil.diff(g.deadline, store.today)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(g.title).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
-                            Text(left > 0 ? "距离截止还有 \(left) 天" : left == 0 ? "就是今天" : "已经过了截止日")
-                                .font(.title3.bold()).foregroundStyle(.primary)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(g.title).font(.footnote).foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                                Text(left > 0 ? "距离截止还有 \(left) 天" : left == 0 ? "就是今天" : "已经过了截止日")
+                                    .font(.title3.bold()).foregroundStyle(.primary)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                         }
                     }
                 }
                 if let (g, t) = next {
-                    HStack(alignment: .top, spacing: 12) {
-                        AsyncButton {
-                            try await store.act("/goals/\(t.goalId)/tasks/\(t.id)", method: "PATCH", body: ["status": "done"])
-                        } label: { CheckCircle(status: .todo) }
-                            .buttonStyle(.plain)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(t.due <= store.today ? "今天先做这一件" : "下一件 · \(DateUtil.weekday(t.due))").font(.caption).foregroundStyle(.secondary)
-                            Text(t.title).font(.headline)
-                            Text("\(t.estimateHours.formatted()) 小时" + (multi ? " · \(g.title)" : "")).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(alignment: .top, spacing: 12) {
+                            AsyncButton {
+                                try await store.act("/goals/\(t.goalId)/tasks/\(t.id)", method: "PATCH", body: ["status": "done"])
+                            } label: { CheckCircle(status: .todo) }
+                                .buttonStyle(.plain)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(t.due <= store.today ? "今天最重要的事" : "下一件 · \(DateUtil.weekday(t.due))")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(Color.wechatInk)
+                                Text(t.title).font(.headline)
+                                Text("预计 \(t.estimateHours.formatted()) 小时" + (multi ? " · \(g.title)" : ""))
+                                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                        }
+                        HStack(spacing: 8) {
+                            AsyncButton {
+                                try await store.act("/goals/\(t.goalId)/tasks/\(t.id)", method: "PATCH", body: ["status": "done"])
+                            } label: {
+                                Label("完成", systemImage: "checkmark").font(.caption.weight(.semibold))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+
+                            if !g.isFixed || tomorrow <= g.deadline {
+                                AsyncButton {
+                                    try await store.act("/goals/\(t.goalId)/tasks/\(t.id)", method: "PATCH", body: ["due": tomorrow])
+                                } label: {
+                                    Text("延到明天").font(.caption)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            }
+
+                            AsyncButton {
+                                try await store.act("/goals/\(t.goalId)/tasks/\(t.id)/reason", body: ["reason": "no_time"])
+                            } label: {
+                                Text("今天没时间").font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.vertical, 4)
                 } else if !tasks.isEmpty {
                     Text("这周的安排都完成了，可以休息一下。").foregroundStyle(.secondary)
                 }
-                ForEach(tasks.filter { $0.1.id != next?.1.id }, id: \.1.id) { g, t in
+                ForEach(todayOthers, id: \.1.id) { g, t in
                     TaskRow(task: t, goalTitle: multi ? g.title : nil)
                 }
             } header: {
-                HStack { Text("本周"); Spacer(); Text(tasks.isEmpty ? "本周没有安排" : "完成 \(done)/\(tasks.count) 项") }
+                HStack { Text("今日行动"); Spacer(); Text(tasks.isEmpty ? "本周没有安排" : "本周 \(done)/\(tasks.count) 项") }
             } footer: {
-                Text("完成后也可以在复盘时告诉我，我会自动打勾。")
+                Text("完成后也可以在「路书」对话里告诉我，我会自动打勾。")
+            }
+
+            if !laterWeek.isEmpty {
+                Section("本周后续安排") {
+                    ForEach(laterWeek, id: \.1.id) { g, t in
+                        TaskRow(task: t, goalTitle: multi ? g.title : nil)
+                    }
+                }
             }
         }
     }

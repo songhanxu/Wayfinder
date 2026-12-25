@@ -21,8 +21,9 @@ struct GoalsView: View {
                     Section {
                         Picker("", selection: $view) {
                             Text("目标").tag(0)
-                            Text("习惯").tag(1)
-                            Text("阶段总结").tag(2)
+                            Text("日程").tag(1)
+                            Text("习惯").tag(2)
+                            Text("总结").tag(3)
                         }
                         .pickerStyle(.segmented)
                         .listRowBackground(Color.clear)
@@ -30,14 +31,15 @@ struct GoalsView: View {
                     }
                     switch view {
                     case 0: goalList(s)
-                    case 1: HabitsSection()
+                    case 1: ScheduleBudgetSection(state: s)
+                    case 2: HabitsSection()
                     default: ReportsSection()
                     }
                 }
                 .listStyle(.insetGrouped)
-                .navigationTitle("成长")
+                .navigationTitle("计划")
                 .toolbar {
-                    if view == 0 {
+                    if view == 0 || view == 1 {
                         Button { creating = true } label: { Image(systemName: "plus") }.accessibilityLabel("新目标")
                     }
                 }
@@ -90,13 +92,16 @@ struct NewGoalSheet: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var router: Router
     @Environment(\.dismiss) private var dismiss
+    var initialTitle: String = ""
     @State private var title = ""
     @State private var why = ""
+    @State private var extraContext = ""
     @State private var deadline = Calendar.current.date(byAdding: .month, value: 3, to: Date())!
     @State private var hours = 6.0
     @State private var hoursInitialized = false
     @State private var fixed = true
     @State private var suggestions: [GoalSuggestion]?
+    @State private var previewGoal: Goal?
 
     private var profileBudget: Double {
         max(1, store.state?.profile.weeklyHours ?? 8)
@@ -107,6 +112,28 @@ struct NewGoalSheet: View {
     }
 
     private var totalAfterAdd: Double { activeUsedHours + hours }
+
+    private var dynamicPromptPlaceholder: String {
+        if title.contains("跳槽") || title.contains("求职") || title.contains("面试") {
+            return "目标岗位、当前准备进度或瓶颈（可选）"
+        }
+        if title.contains("考") || title.contains("雅思") || title.contains("托福") || title.contains("证") {
+            return "当前基础和目标分数（可选）"
+        }
+        if title.contains("减") || title.contains("健身") || title.contains("跑") || title.contains("身体") {
+            return "当前状态、运动基础或场地条件（可选）"
+        }
+        if title.contains("存") || title.contains("储蓄") || title.contains("理财") {
+            return "目标金额与每月可结余（可选）"
+        }
+        return "当前基础、已有条件或时间限制（可选）"
+    }
+
+    private var combinedWhy: String {
+        [why.trimmingCharacters(in: .whitespacesAndNewlines), extraContext.trimmingCharacters(in: .whitespacesAndNewlines)]
+            .filter { !$0.isEmpty }
+            .joined(separator: "；")
+    }
 
     var body: some View {
         NavigationStack {
@@ -150,7 +177,8 @@ struct NewGoalSheet: View {
                 }
                 Section {
                     TextField("为什么想达成它（可选）", text: $why)
-                } footer: { Text("在你动摇的时候，我会用它提醒你。") }
+                    TextField(dynamicPromptPlaceholder, text: $extraContext, axis: .vertical).lineLimit(1 ... 3)
+                } header: { Text("背景补充") } footer: { Text("补充关键背景能让第一份计划更贴合你，在你动摇时我也会提醒你。") }
                 Section {
                     Picker("这个日子能改吗", selection: $fixed) {
                         Text("不能改").tag(true)
@@ -173,6 +201,7 @@ struct NewGoalSheet: View {
                 }
             }
             .onAppear {
+                if title.isEmpty && !initialTitle.isEmpty { title = initialTitle }
                 if !hoursInitialized {
                     hoursInitialized = true
                     let remaining = max(1, profileBudget - activeUsedHours)
@@ -188,12 +217,25 @@ struct NewGoalSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     AsyncButton {
-                        let g: Goal = try await store.act("/goals", body: ["title": .s(title), "why": .s(why), "deadline": .s(DateUtil.string(deadline)), "deadlineType": .s(fixed ? "fixed" : "flexible"), "weeklyHours": .n(hours)] as [String: JSONValue], as: Goal.self)
-                        dismiss()
-                        router.goalPath = [g.id]
-                    } label: { Text("生成计划").bold() }
+                        previewGoal = try await store.api.request("/goals/preview", body: ["title": .s(title), "why": .s(combinedWhy), "deadline": .s(DateUtil.string(deadline)), "deadlineType": .s(fixed ? "fixed" : "flexible"), "weeklyHours": .n(hours)] as [String: JSONValue], as: Goal.self)
+                    } label: { Text("预览计划").bold() }
                         .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+            }
+            .sheet(item: $previewGoal) { initial in
+                GoalPreviewSheet(
+                    initial: initial,
+                    onRegenerate: { nextHours in
+                        hours = nextHours
+                        return try await store.api.request("/goals/preview", body: ["title": .s(title), "why": .s(combinedWhy), "deadline": .s(DateUtil.string(deadline)), "deadlineType": .s(fixed ? "fixed" : "flexible"), "weeklyHours": .n(nextHours)] as [String: JSONValue], as: Goal.self)
+                    },
+                    onConfirmed: { saved in
+                        previewGoal = nil
+                        dismiss()
+                        router.goalPath = [saved.id]
+                        router.tab = .goals
+                    }
+                )
             }
         }
     }
@@ -205,6 +247,8 @@ struct GoalDetailView: View {
     var goalId: String
     @State private var report: Report?
     @State private var addingTask = false
+    @State private var editingGoal = false
+    @State private var editingTask: GoalTask?
     @State private var confirmDone = false
     @State private var confirmDelete = false
 
@@ -243,7 +287,24 @@ struct GoalDetailView: View {
                     let cur = store.today >= m.start && store.today <= m.end
                     Section {
                         if ts.isEmpty { Text("推进中滚动规划").foregroundStyle(.secondary) }
-                        ForEach(ts) { t in TaskRow(task: t) }
+                        ForEach(ts) { t in
+                            TaskRow(task: t)
+                                .swipeActions(edge: .trailing) {
+                                    AsyncButton(role: .destructive) {
+                                        try await store.act("/goals/\(g.id)/tasks/\(t.id)", method: "DELETE")
+                                    } label: { Label("删除", systemImage: "trash") }
+                                    Button {
+                                        editingTask = t
+                                    } label: { Label("编辑", systemImage: "pencil") }
+                                    .tint(.blue)
+                                }
+                                .contextMenu {
+                                    Button { editingTask = t } label: { Label("编辑任务", systemImage: "pencil") }
+                                    Button(role: .destructive) {
+                                        Task { _ = try? await store.act("/goals/\(g.id)/tasks/\(t.id)", method: "DELETE") }
+                                    } label: { Label("删除任务", systemImage: "trash") }
+                                }
+                        }
                     } header: {
                         HStack(spacing: 6) {
                             Image(systemName: store.today > m.end ? "checkmark.circle.fill" : cur ? "location.circle.fill" : "circle")
@@ -343,9 +404,16 @@ struct GoalDetailView: View {
             .listStyle(.insetGrouped)
             .navigationTitle(g.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button { addingTask = true } label: { Image(systemName: "plus") }.accessibilityLabel("添加任务") }
+            .toolbar {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button { editingGoal = true } label: { Image(systemName: "pencil") }.accessibilityLabel("编辑目标")
+                    Button { addingTask = true } label: { Image(systemName: "plus") }.accessibilityLabel("添加任务")
+                }
+            }
             .sheet(item: $report) { r in ReportSheet(report: r, goalTitle: g.title) }
             .sheet(isPresented: $addingTask) { AddTaskSheet(goalId: g.id) }
+            .sheet(isPresented: $editingGoal) { EditGoalSheet(goal: g) }
+            .sheet(item: $editingTask) { t in EditTaskSheet(goal: g, task: t) }
             .confirmationDialog(
                 p.done < p.total ? "当前仅完成 \(p.done)/\(p.total) 项任务，确定提前将「\(g.title)」标记为已达成？标记后将不再出现在“今日”页。" : "将「\(g.title)」标记为已达成？",
                 isPresented: $confirmDone,
@@ -569,6 +637,374 @@ struct HabitsSection: View {
 }
 
 struct IDBox: Identifiable { var id: String }
+
+private struct ScheduleBudgetSection: View {
+    @EnvironmentObject var store: Store
+    var state: AppState
+
+    private var activeGoals: [Goal] { state.goals.filter { $0.status == "active" } }
+    private var budget: Double { max(1, state.profile.weeklyHours) }
+    private var used: Double { activeGoals.reduce(0) { $0 + $1.weeklyHours } }
+    private var overBudget: Bool { used > budget }
+
+    private var upcomingDays: [(day: String, items: [(Goal, GoalTask)])] {
+        let endDay = DateUtil.add(store.today, days: 13)
+        var map: [String: [(Goal, GoalTask)]] = [:]
+        for g in activeGoals {
+            for t in g.activeTasks where t.due >= store.today && t.due <= endDay {
+                map[t.due, default: []].append((g, t))
+            }
+        }
+        return map.keys.sorted().map { d in (d, map[d] ?? []) }
+    }
+
+    var body: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("每周时间预算").font(.headline)
+                    Spacer()
+                    Text("\(used.formatted()) / \(budget.formatted()) 小时")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(overBudget ? Color.alertRed : Color.wechatInk)
+                }
+                ProgressBar(value: min(1.0, used / budget), marker: 1.0)
+                if overBudget {
+                    Label("当前进行中目标总投入超出预算 \((used - budget).formatted()) 小时/周，建议调低部分目标强度或暂停次要目标。", systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.amber)
+                } else {
+                    Text("当前每周剩余可分配时间 \((budget - used).formatted()) 小时。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(.vertical, 4)
+
+            ForEach(activeGoals) { g in
+                NavigationLink(value: g.id) {
+                    HStack {
+                        Text(g.title).lineLimit(1)
+                        Spacer()
+                        Text("\(g.weeklyHours.formatted()) 小时/周").font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        } header: {
+            Text("全局时间预算")
+        }
+
+        if upcomingDays.isEmpty {
+            Section("未来 14 天日程") {
+                Text("未来 14 天暂无已排期任务。").foregroundStyle(.secondary)
+            }
+        } else {
+            ForEach(upcomingDays, id: \.day) { bucket in
+                let totalH = bucket.items.reduce(0.0) { $0 + $1.1.estimateHours }
+                Section {
+                    ForEach(bucket.items, id: \.1.id) { g, t in
+                        TaskRow(task: t, goalTitle: activeGoals.count > 1 ? g.title : nil)
+                    }
+                } header: {
+                    HStack {
+                        Text("\(DateUtil.relative(bucket.day, to: store.today)) · \(DateUtil.label(bucket.day)) \(DateUtil.weekday(bucket.day))")
+                        Spacer()
+                        Text("\(bucket.items.count) 项 · \(totalH.formatted())h")
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct GoalPreviewSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State var draft: Goal
+    var onRegenerate: (Double) async throws -> Goal
+    var onConfirmed: (Goal) -> Void
+    @State private var busy = false
+    @State private var error: String?
+
+    init(initial: Goal, onRegenerate: @escaping (Double) async throws -> Goal, onConfirmed: @escaping (Goal) -> Void) {
+        self._draft = State(initialValue: initial)
+        self.onRegenerate = onRegenerate
+        self.onConfirmed = onConfirmed
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error {
+                    Section {
+                        Text(error).font(.footnote).foregroundStyle(Color.alertRed)
+                    }
+                }
+
+                Section {
+                    HStack(spacing: 14) {
+                        ScoreRing(score: draft.feasibility.score)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(draft.title).font(.headline)
+                            ReviewMarkdown.inline(draft.feasibility.verdict).font(.subheadline).foregroundStyle(.secondary)
+                            Text("截止 \(DateUtil.label(draft.deadline)) · 每周 \(draft.weeklyHours.formatted()) 小时 · 共 \(draft.tasks.count) 项任务")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .padding(.vertical, 4)
+
+                    HStack(spacing: 10) {
+                        Button {
+                            regenerate(hours: max(1, draft.weeklyHours - 2))
+                        } label: {
+                            Label("降低强度", systemImage: "tortoise").font(.footnote).frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(busy || draft.weeklyHours <= 1)
+
+                        Button {
+                            regenerate(hours: draft.weeklyHours)
+                        } label: {
+                            Label("重新生成", systemImage: "arrow.clockwise").font(.footnote).frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(busy)
+                    }
+                    .listRowSeparator(.hidden)
+                } header: {
+                    Text("计划预览")
+                } footer: {
+                    Text("确认前可以左滑删减不需要的任务，也可以降低每周强度重新排期。")
+                }
+
+                ForEach(draft.milestones) { m in
+                    let ts = draft.tasks.filter { $0.milestoneId == m.id }
+                    Section {
+                        if ts.isEmpty {
+                            Text("本阶段暂无具体任务").foregroundStyle(.secondary)
+                        }
+                        ForEach(ts) { t in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(t.title)
+                                    Text("\(DateUtil.label(t.due)) · \(t.estimateHours.formatted()) 小时")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                            }
+                            .swipeActions {
+                                Button(role: .destructive) {
+                                    draft.tasks.removeAll { $0.id == t.id }
+                                } label: { Label("移除", systemImage: "trash") }
+                            }
+                        }
+                    } header: {
+                        HStack {
+                            Text(m.title)
+                            Spacer()
+                            Text("\(DateUtil.label(m.start))–\(DateUtil.label(m.end))")
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .navigationTitle("确认你的计划")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("返回修改") { dismiss() }.disabled(busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    AsyncButton {
+                        busy = true
+                        defer { busy = false }
+                        let saved: Goal = try await store.act("/goals/confirm", body: draft, as: Goal.self)
+                        onConfirmed(saved)
+                    } label: { Text("确认执行").bold() }
+                        .disabled(busy)
+                }
+            }
+        }
+    }
+
+    private func regenerate(hours: Double) {
+        busy = true
+        error = nil
+        Task {
+            do {
+                draft = try await onRegenerate(hours)
+            } catch {
+                self.error = error.localizedDescription
+            }
+            busy = false
+        }
+    }
+}
+
+private struct EditGoalSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    var goal: Goal
+    @State private var title: String
+    @State private var why: String
+    @State private var deadline: Date
+    @State private var fixed: Bool
+    @State private var hours: Double
+    @State private var confirmRegen = false
+    @State private var error: String?
+
+    init(goal: Goal) {
+        self.goal = goal
+        _title = State(initialValue: goal.title)
+        _why = State(initialValue: goal.why)
+        _deadline = State(initialValue: DateUtil.parse(goal.deadline))
+        _fixed = State(initialValue: goal.isFixed)
+        _hours = State(initialValue: goal.weeklyHours)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("目标信息") {
+                    TextField("目标名称", text: $title)
+                    TextField("动机或背景（可选）", text: $why, axis: .vertical).lineLimit(2 ... 4)
+                }
+                Section("节奏与截止日") {
+                    Picker("截止方式", selection: $fixed) {
+                        Text("固定日期").tag(true)
+                        Text("可以调整").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    DatePicker("截止日期", selection: $deadline, in: Date().addingTimeInterval(86400)..., displayedComponents: .date)
+                    Stepper("每周投入 \(Int(hours)) 小时", value: $hours, in: 1 ... 40)
+                }
+                Section {
+                    Button("按当前设置重新生成未完成计划") { confirmRegen = true }
+                } footer: {
+                    Text("重新生成会保留你已经完成的任务，只重建未完成的阶段与任务。")
+                }
+                if let error {
+                    Section { Text(error).font(.footnote).foregroundStyle(Color.alertRed) }
+                }
+            }
+            .navigationTitle("编辑目标")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    AsyncButton {
+                        error = nil
+                        do {
+                            try await store.act("/goals/\(goal.id)", method: "PATCH", body: [
+                                "title": .s(title.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                "why": .s(why.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                "deadline": .s(DateUtil.string(deadline)),
+                                "deadlineType": .s(fixed ? "fixed" : "flexible"),
+                                "weeklyHours": .n(hours),
+                            ] as [String: JSONValue])
+                            dismiss()
+                        } catch {
+                            self.error = error.localizedDescription
+                        }
+                    } label: { Text("保存").bold() }
+                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .confirmationDialog("保存修改并重新生成未完成计划？", isPresented: $confirmRegen, titleVisibility: .visible) {
+                Button("重新生成") {
+                    Task {
+                        do {
+                            try await store.act("/goals/\(goal.id)", method: "PATCH", body: [
+                                "title": .s(title.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                "why": .s(why.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                "deadline": .s(DateUtil.string(deadline)),
+                                "deadlineType": .s(fixed ? "fixed" : "flexible"),
+                                "weeklyHours": .n(hours),
+                            ] as [String: JSONValue])
+                            try await store.act("/goals/\(goal.id)/regenerate")
+                            dismiss()
+                        } catch {
+                            self.error = error.localizedDescription
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct EditTaskSheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    var goal: Goal
+    var task: GoalTask
+    @State private var title: String
+    @State private var due: Date
+    @State private var hours: Double
+    @State private var status: TaskStatus
+    @State private var error: String?
+
+    init(goal: Goal, task: GoalTask) {
+        self.goal = goal
+        self.task = task
+        _title = State(initialValue: task.title)
+        _due = State(initialValue: DateUtil.parse(task.due))
+        _hours = State(initialValue: task.estimateHours)
+        _status = State(initialValue: task.status)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("任务名称", text: $title)
+                    if goal.isFixed {
+                        DatePicker("日期", selection: $due, in: ...DateUtil.parse(goal.deadline), displayedComponents: .date)
+                    } else {
+                        DatePicker("日期", selection: $due, displayedComponents: .date)
+                    }
+                    Stepper("预计 \(hours.formatted()) 小时", value: $hours, in: 0.5 ... 8, step: 0.5)
+                    Picker("状态", selection: $status) {
+                        Text("待办").tag(TaskStatus.todo)
+                        Text("已完成").tag(TaskStatus.done)
+                        Text("已跳过").tag(TaskStatus.skipped)
+                    }
+                }
+                Section {
+                    AsyncButton(role: .destructive) {
+                        try await store.act("/goals/\(goal.id)/tasks/\(task.id)", method: "DELETE")
+                        dismiss()
+                    } label: { Text("删除该任务") }
+                }
+                if let error {
+                    Section { Text(error).font(.footnote).foregroundStyle(Color.alertRed) }
+                }
+            }
+            .navigationTitle("编辑任务")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    AsyncButton {
+                        error = nil
+                        do {
+                            try await store.act("/goals/\(goal.id)/tasks/\(task.id)", method: "PATCH", body: [
+                                "title": .s(title.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                "due": .s(DateUtil.string(due)),
+                                "estimateHours": .n(hours),
+                                "status": .s(status.rawValue),
+                            ] as [String: JSONValue])
+                            dismiss()
+                        } catch {
+                            self.error = error.localizedDescription
+                        }
+                    } label: { Text("保存").bold() }
+                        .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+        }
+    }
+}
 
 struct HabitSheet: View {
     @EnvironmentObject var store: Store

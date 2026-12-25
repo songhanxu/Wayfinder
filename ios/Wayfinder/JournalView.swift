@@ -23,7 +23,10 @@ struct ReviewView: View {
     @State private var ruleMood = 3
     @State private var ruleNote = ""
     @State private var enablingAI = false
+    @State private var selectedDate = ""
+    @State private var confirmClearChat = false
 
+    private var activeDate: String { selectedDate.isEmpty ? store.today : selectedDate }
     private var userTurns: Int { messages.filter { $0.role == "user" }.count }
     private var cloudAIEnabled: Bool { store.account?.aiAvailable == true && store.account?.aiConsent == true }
 
@@ -74,7 +77,7 @@ struct ReviewView: View {
                                 .disabled(thinking)
                             } else if userTurns >= 1 && !thinking {
                                 AsyncButton {
-                                    draft = try await store.call("/journal/extract", body: Payload(messages: messages, date: store.today), as: JournalDraft.self)
+                                    draft = try await store.call("/journal/extract", body: Payload(messages: messages, date: activeDate), as: JournalDraft.self)
                                 } label: { Label("整理成日记", systemImage: "sparkles") }
                                     .buttonStyle(.borderedProminent)
                                     .tint(userTurns >= 3 ? .wechat : .gray)
@@ -83,7 +86,17 @@ struct ReviewView: View {
                         } else {
                             ruleReviewCard
                         }
-                        if let error = error ?? speech.error { Text(error).font(.footnote).foregroundStyle(Color.alertRed) }
+                        if let error = error ?? speech.error {
+                            HStack(spacing: 10) {
+                                Text(error).font(.footnote).foregroundStyle(Color.alertRed)
+                                if self.error != nil, let lastUser = messages.last, lastUser.role == "user", !thinking {
+                                    Button("重试") { send(lastUser.content) }
+                                        .font(.footnote.weight(.semibold))
+                                        .buttonStyle(.bordered)
+                                        .controlSize(.mini)
+                                }
+                            }
+                        }
                         Color.clear.frame(maxWidth: .infinity).frame(height: 1).id("end")
                     }
                     .padding()
@@ -98,15 +111,58 @@ struct ReviewView: View {
             .safeAreaInset(edge: .bottom) {
                 if cloudAIEnabled { composer }
             }
-            .navigationTitle("今日复盘")
+            .navigationTitle(activeDate == store.today ? "路书" : "补写 · \(DateUtil.label(activeDate))")
             .safeAreaInset(edge: .top) {
                 Text("AI 生成与规则建议仅供参考").font(.caption2).foregroundStyle(.secondary).padding(.vertical, 3)
                     .frame(maxWidth: .infinity).background(Color.chatBg)
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                Button { voiceOut.toggle(); if !voiceOut { Speaker.shared.stop() } } label: { Image(systemName: voiceOut ? "speaker.wave.2.fill" : "speaker.slash") }
-                    .accessibilityLabel(voiceOut ? "关闭语音朗读" : "开启语音朗读")
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        Section("复盘日期") {
+                            ForEach([0, -1, -2, -3], id: \.self) { offset in
+                                let d = DateUtil.add(store.today, days: offset)
+                                Button {
+                                    switchDate(d)
+                                } label: {
+                                    HStack {
+                                        Text("\(DateUtil.relative(d, to: store.today))（\(DateUtil.label(d))）")
+                                        if activeDate == d { Image(systemName: "checkmark") }
+                                    }
+                                }
+                            }
+                        }
+                        Section {
+                            Button {
+                                voiceOut.toggle()
+                                if !voiceOut { Speaker.shared.stop() }
+                            } label: {
+                                Label(voiceOut ? "关闭语音朗读" : "开启语音朗读", systemImage: voiceOut ? "speaker.slash" : "speaker.wave.2.fill")
+                            }
+                            if userTurns > 0 {
+                                Button(role: .destructive) {
+                                    confirmClearChat = true
+                                } label: {
+                                    Label("清空当日对话", systemImage: "trash")
+                                }
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                    }
+                    .accessibilityLabel("更多操作")
+                }
+            }
+            .confirmationDialog("清空 \(DateUtil.label(activeDate)) 的未归档对话记录？", isPresented: $confirmClearChat, titleVisibility: .visible) {
+                Button("清空对话", role: .destructive) {
+                    Task {
+                        _ = try? await store.api.request("/journal/draft?date=\(activeDate)", method: "DELETE", as: [String: String].self)
+                        messages = [ChatMessage(role: "assistant", content: opening?.greeting ?? fallbackOpening)]
+                        previewId = nil
+                        error = nil
+                    }
+                }
             }
             .sheet(item: Binding(get: { draft.map { DraftBox(draft: $0) } }, set: { if $0 == nil { draft = nil } })) { box in
                 DraftSheet(draft: box.draft) { w in
@@ -146,12 +202,24 @@ struct ReviewView: View {
         }
     }
 
-    /// 成长 → 复盘：根据今天的任务、习惯和落后情况生成开场和今日清单，并恢复当天的云端聊天记录
+    private func switchDate(_ date: String) {
+        selectedDate = date == store.today ? "" : date
+        draft = nil
+        wrapUp = nil
+        progress = ""
+        previewId = nil
+        error = nil
+        opening = nil
+        messages = [ChatMessage(role: "assistant", content: fallbackOpening)]
+        Task { await loadOpening() }
+    }
+
+    /// 成长 → 复盘：根据选定日期的任务、习惯和落后情况生成开场和今日清单，并恢复当天的云端聊天记录
     private func loadOpening() async {
-        let date = store.today
+        let date = activeDate
         let user = store.account?.userId
         guard let o = try? await store.api.request("/review/opening?date=\(date)", as: ReviewOpening.self),
-              date == store.today, user == store.account?.userId else { return }
+              date == activeDate, user == store.account?.userId else { return }
         opening = o
         if let saved = o.messages, !saved.isEmpty {
             if messages.count <= 1 { messages = saved }
@@ -238,7 +306,7 @@ struct ReviewView: View {
             AsyncButton {
                 let text = ruleNote.trimmingCharacters(in: .whitespacesAndNewlines)
                 let content = "今天心情\(Labels.mood[ruleMood])。\(text)"
-                let extracted = try await store.call("/journal/extract", body: Payload(messages: [ChatMessage(role: "user", content: content)], date: store.today), as: JournalDraft.self)
+                let extracted = try await store.call("/journal/extract", body: Payload(messages: [ChatMessage(role: "user", content: content)], date: activeDate), as: JournalDraft.self)
                 draft = extracted
                 ruleNote = ""
             } label: {
@@ -374,7 +442,7 @@ struct ReviewView: View {
         guard !content.isEmpty, !thinking else { return }
         let scope = adjustingGoal
         let account = store.account?.userId
-        let day = store.today
+        let day = activeDate
         previewId = nil
         speech.error = nil
         let retry = error != nil && messages.last?.role == "user" && messages.last?.content == content
@@ -387,10 +455,10 @@ struct ReviewView: View {
             do {
                 defer { progress = "" }
                 let r = try await store.api.request("/journal/reply", body: Payload(messages: messages, date: day, goalId: scope?.goalId), as: [String: String].self) { value in
-                    guard account == store.account?.userId, day == store.today, scope == adjustingGoal else { return }
+                    guard account == store.account?.userId, day == activeDate, scope == adjustingGoal else { return }
                     progress = value
                 }
-                guard account == store.account?.userId, day == store.today, scope == adjustingGoal else {
+                guard account == store.account?.userId, day == activeDate, scope == adjustingGoal else {
                     thinking = false
                     return
                 }
@@ -439,6 +507,11 @@ struct Bubble: View {
                 .background(mine ? Color.bubbleGreen : Color.chatCard, in: RoundedRectangle(cornerRadius: 6))
                 .foregroundStyle(mine ? Color.black : Color.primary)
                 .textSelection(.enabled)
+                .contextMenu {
+                    Button { UIPasteboard.general.string = message.content } label: {
+                        Label("复制", systemImage: "doc.on.doc")
+                    }
+                }
             if mine { avatar(mine) } else { Spacer(minLength: 48) }
         }
     }
@@ -675,35 +748,102 @@ struct JournalView: View {
 }
 
 struct EntryView: View {
+    @EnvironmentObject var store: Store
     var entry: JournalEntry
+    @State private var editing = false
+
+    private var current: JournalEntry {
+        store.state?.journals.first(where: { $0.id == entry.id }) ?? entry
+    }
+
     var body: some View {
+        let e = current
         List {
-            Section { ReviewMarkdown(entry.summary) }
+            Section { ReviewMarkdown(e.summary) }
             Section {
-                LabeledContent("心情", value: Labels.mood[entry.mood])
-                LabeledContent("压力", value: "\(entry.stress)/5" + (entry.stressSources.isEmpty ? "" : " · " + entry.stressSources.joined(separator: "、")))
-                if let b = entry.sleep?.bedtime { LabeledContent("入睡", value: b) }
+                LabeledContent("心情", value: Labels.mood[e.mood])
+                LabeledContent("压力", value: "\(e.stress)/5" + (e.stressSources.isEmpty ? "" : " · " + e.stressSources.joined(separator: "、")))
+                if let b = e.sleep?.bedtime { LabeledContent("入睡", value: b) }
             }
-            if !entry.events.isEmpty { Section("事件") { ForEach(entry.events, id: \.self) { ReviewMarkdown($0) } } }
-            if !entry.taskUpdates.isEmpty {
+            if !e.events.isEmpty { Section("事件") { ForEach(e.events, id: \.self) { ReviewMarkdown($0) } } }
+            if !e.taskUpdates.isEmpty {
                 Section("同步的目标进展") {
-                    ForEach(entry.taskUpdates, id: \.taskId) { u in
+                    ForEach(e.taskUpdates, id: \.taskId) { u in
                         Text(u.status == .done ? "完成了一项任务" : "没做（\(Reasons.text[u.reason ?? "other"] ?? "其他")）") + Text(u.note.isEmpty ? "" : "：\(u.note)").foregroundColor(.secondary)
                     }
                 }
             }
-            if let hs = entry.habitUpdates, !hs.isEmpty {
+            if let hs = e.habitUpdates, !hs.isEmpty {
                 Section("同步的习惯打卡") {
                     ForEach(hs, id: \.habitId) { u in Text("\(u.done ? "做到了" : "没做到")\(u.value.map { "（\($0)）" } ?? "")") }
                 }
             }
             Section("原始对话") {
-                VStack(spacing: 12) { ForEach(Array(entry.messages.enumerated()), id: \.offset) { Bubble(message: $1) } }
+                VStack(spacing: 12) { ForEach(Array(e.messages.enumerated()), id: \.offset) { Bubble(message: $1) } }
                     .listRowBackground(Color.chatBg)
             }
         }
-        .navigationTitle("\(DateUtil.label(entry.date)) \(DateUtil.weekday(entry.date))")
+        .navigationTitle("\(DateUtil.label(e.date)) \(DateUtil.weekday(e.date))")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("编辑") { editing = true }
+            }
+        }
+        .sheet(isPresented: $editing) { EditEntrySheet(entry: e) }
+    }
+}
+
+private struct EditEntrySheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    var entry: JournalEntry
+    @State private var summary: String
+    @State private var mood: Int
+    @State private var error: String?
+
+    init(entry: JournalEntry) {
+        self.entry = entry
+        _summary = State(initialValue: entry.summary)
+        _mood = State(initialValue: entry.mood)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("摘要") {
+                    TextField("今日总结", text: $summary, axis: .vertical).lineLimit(3 ... 8)
+                }
+                Section("心情") {
+                    Picker("心情", selection: $mood) {
+                        ForEach(1 ... 5, id: \.self) { m in Text(Labels.mood[m]).tag(m) }
+                    }
+                    .pickerStyle(.segmented)
+                }
+                if let error {
+                    Section { Text(error).font(.footnote).foregroundStyle(Color.alertRed) }
+                }
+            }
+            .navigationTitle("编辑日记")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    AsyncButton {
+                        error = nil
+                        do {
+                            try await store.act("/journal/\(entry.id)", method: "PATCH", body: [
+                                "summary": .s(summary.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                "mood": .n(Double(mood)),
+                            ] as [String: JSONValue])
+                            dismiss()
+                        } catch {
+                            self.error = error.localizedDescription
+                        }
+                    } label: { Text("保存").bold() }
+                }
+            }
+        }
     }
 }
 

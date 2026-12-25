@@ -38,8 +38,8 @@ npm start
 
 ## iOS 与小程序
 
-- Xcode 打开 `ios/Wayfinder.xcodeproj`，Debug 模拟器默认连接本机 8787 端口。语音复盘首次使用时请求麦克风和语音识别权限。Release 使用 `https://api.lushu.space`。
-- 开通 Apple 开发者账号后，在 Signing & Capabilities 核对 Team 和 Bundle ID `com.hanxusong.wayfinder`。签名后进行真机录音、拒绝权限、退后台、换账号、导出和注销测试，再准备 TestFlight。
+- Xcode 打开 `ios/Wayfinder.xcodeproj`，Debug 模拟器默认连接本机 8787 端口。语音复盘首次使用时请求麦克风和语音识别权限。内测版 Release 暂用 `https://hanxusong.asia/wayfinder`，待新域名和 HTTPS 验证通过后再切换至 `https://api.lushu.space`。
+- 在 Signing & Capabilities 核对 Team 和 Bundle ID `space.lushu.app`。签名后进行真机录音、拒绝权限、退后台、换账号、导出和注销测试，再准备 TestFlight。
 - 微信开发者工具导入 `miniprogram/`，核对项目 AppID。开发版可切换调试地址。体验版和正式版使用 `https://api.lushu.space`，需将其配置为 request 合法域名。协议正文走同域 JSON。小程序复盘使用文字输入。
 
 ## 验证与发布

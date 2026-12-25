@@ -13,14 +13,10 @@ private final class SpeechSession: @unchecked Sendable {
     private var task: SFSpeechRecognitionTask?
     private var observer: NSObjectProtocol?
 
-    /// 只设音频类别，不激活会话（激活会打断别的 App 的声音）
-    func warm() {
-        queue.async {
-            let session = AVAudioSession.sharedInstance()
-            try? session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
-            try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-        }
-    }
+    private var recordingID: UUID?
+    private var active = false
+    private var interruption: NSObjectProtocol?
+    private var retry: DispatchWorkItem?
 
     func start(
         onText: @escaping @Sendable (String, Bool) -> Void,
@@ -28,59 +24,91 @@ private final class SpeechSession: @unchecked Sendable {
         onFail: @escaping @Sendable (String) -> Void
     ) {
         queue.async { [self] in
-            stopEngine()
-            task?.cancel()
-            task = nil
-            guard let recognizer, recognizer.isAvailable else {
-                onFail("语音识别暂时不可用，可以轻点输入框打字")
+            activate(canRetry: true, onText: onText, onLevel: onLevel, onFail: onFail)
+        }
+    }
+
+    private func activate(
+        canRetry: Bool,
+        onText: @escaping @Sendable (String, Bool) -> Void,
+        onLevel: @escaping @Sendable (Float) -> Void,
+        onFail: @escaping @Sendable (String) -> Void
+    ) {
+        stopEngine()
+        task?.cancel()
+        task = nil
+        guard let recognizer, recognizer.isAvailable else {
+            onFail("语音识别暂时不可用，可以轻点输入框打字")
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetoothHFP])
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+            do {
+                try session.setActive(true)
+                active = true
+            } catch {
+                // 播报或其他音频刚停止时，给系统一次释放通道的时间。
+                guard canRetry else { throw error }
+                let work = DispatchWorkItem { [weak self] in
+                    self?.activate(canRetry: false, onText: onText, onLevel: onLevel, onFail: onFail)
+                }
+                retry = work
+                queue.asyncAfter(deadline: .now() + .milliseconds(180), execute: work)
                 return
             }
-            do {
-                let session = AVAudioSession.sharedInstance()
-                if session.category != .playAndRecord {
-                    try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
-                }
-                // 录音期间系统默认会屏蔽震动，上滑取消时的触感就会被吞掉
-                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-                try session.setActive(true, options: .notifyOthersOnDeactivation)
-
-                let engine = AVAudioEngine()
-                let input = engine.inputNode
-                let format = input.outputFormat(forBus: 0)
-                guard format.sampleRate > 0, format.channelCount > 0 else {
-                    onFail("没有找到可用的麦克风")
-                    return
-                }
-                let req = SFSpeechAudioBufferRecognitionRequest()
-                req.shouldReportPartialResults = true
-                input.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in
-                    req.append(buf)
-                    onLevel(Self.level(of: buf))
-                }
-                engine.prepare()
-                try engine.start()
-                self.engine = engine
-                self.request = req
-                // 插拔耳机等导致配置变化时，引擎会自己停下；这里结束录音而不是崩溃
-                observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-                    self?.queue.async { self?.request?.endAudio(); self?.stopEngine() }
-                }
-                task = recognizer.recognitionTask(with: req) { result, err in
-                    if let result { onText(result.bestTranscription.formattedString, result.isFinal) }
-                    if err != nil && result == nil { onText("", true) }
-                }
-            } catch {
+            let engine = AVAudioEngine()
+            let input = engine.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0 else {
                 stopEngine()
-                onFail("无法启动录音：\(error.localizedDescription)")
+                onFail("没有找到可用的麦克风")
+                return
             }
+            let req = SFSpeechAudioBufferRecognitionRequest()
+            req.shouldReportPartialResults = true
+            input.installTap(onBus: 0, bufferSize: 1024, format: format) { buf, _ in
+                req.append(buf)
+                onLevel(Self.level(of: buf))
+            }
+            self.engine = engine
+            self.request = req
+            engine.prepare()
+            try engine.start()
+            let id = UUID()
+            recordingID = id
+            let interrupt: @Sendable () -> Void = { [weak self] in
+                guard let self else { return }
+                self.queue.async {
+                    guard self.recordingID == id else { return }
+                    self.stopEngine()
+                    self.task?.cancel()
+                    self.task = nil
+                    self.request = nil
+                    onFail("录音被打断，请重新按住说话")
+                }
+            }
+            observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in interrupt() }
+            interruption = NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: session, queue: nil) { note in
+                if note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue { interrupt() }
+            }
+            task = recognizer.recognitionTask(with: req) { result, err in
+                if let result { onText(result.bestTranscription.formattedString, result.isFinal) }
+                if err != nil && result == nil { onText("", true) }
+            }
+        } catch {
+            stopEngine()
+            request = nil
+            onFail("录音暂时不可用，请结束通话或其他录音后重试（\((error as NSError).code)）")
         }
     }
 
     /// 松手发送：停止收音，等识别器给出最终结果
     func finish() {
         queue.async { [self] in
-            request?.endAudio()
             stopEngine()
+            request?.endAudio()
         }
     }
 
@@ -91,17 +119,26 @@ private final class SpeechSession: @unchecked Sendable {
             task?.cancel()
             task = nil
             request = nil
-            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 
     private func stopEngine() {
+        recordingID = nil
+        retry?.cancel()
+        retry = nil
         if let observer { NotificationCenter.default.removeObserver(observer) }
+        if let interruption { NotificationCenter.default.removeObserver(interruption) }
         observer = nil
-        guard let engine else { return }
-        if engine.isRunning { engine.stop() }
-        engine.inputNode.removeTap(onBus: 0)
-        self.engine = nil
+        interruption = nil
+        if let engine {
+            engine.stop()
+            engine.inputNode.removeTap(onBus: 0)
+            self.engine = nil
+        }
+        if active {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            active = false
+        }
     }
 
     private static func level(of buf: AVAudioPCMBuffer) -> Float {
@@ -138,30 +175,25 @@ final class SpeechRecognizer: ObservableObject {
     /// 松手发送时，等识别器给出最终结果再交出去
     private var deliver: ((String) -> Void)?
     private var generation = 0
-    private var warmed = false
+    private var finalReceived = false
 
     static var authorized: Bool {
         SFSpeechRecognizer.authorizationStatus() == .authorized && AVAudioApplication.shared.recordPermission == .granted
-    }
-
-    /// 进入聊天页时调用
-    func prepare() {
-        guard !warmed, Self.authorized else { return }
-        warmed = true
-        session.warm()
     }
 
     /// 第一次按住时申请权限（和微信一样，这一次只弹授权，不录音）
     private func requestPermissions() async {
         let speechOK = await withCheckedContinuation { c in SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) } }
         let micOK = await AVAudioApplication.requestRecordPermission()
-        if speechOK && micOK { prepare() } else { error = "需要麦克风和语音识别权限，请在“设置”中允许" }
+        if !speechOK || !micOK { error = "需要麦克风和语音识别权限，请在“设置”中允许" }
     }
 
     /// 手指按下：立刻返回，录音和识别都在后台队列启动。返回 false 表示还没有权限
     @discardableResult
     func begin() -> Bool {
-        if error != nil { error = nil }
+        guard !listening, deliver == nil else { return false }
+        error = nil
+        finalReceived = false
         transcript = ""
         guard Self.authorized else {
             let undecided = SFSpeechRecognizer.authorizationStatus() == .notDetermined || AVAudioApplication.shared.recordPermission == .undetermined
@@ -171,13 +203,18 @@ final class SpeechRecognizer: ObservableObject {
         generation += 1
         let gen = generation
         deliver = nil
+        Speaker.shared.stop()
         listening = true
         session.start(
             onText: { [weak self] text, isFinal in
                 Task { @MainActor in
                     guard let self, gen == self.generation else { return }
                     if !text.isEmpty { self.transcript = text }
-                    if isFinal, self.deliver != nil { self.flush() }
+                    if isFinal {
+                        self.finalReceived = true
+                        if self.deliver != nil { self.flush() }
+                        else { self.session.finish() }
+                    }
                 }
             },
             onLevel: { [weak self] level in
@@ -209,6 +246,7 @@ final class SpeechRecognizer: ObservableObject {
         listening = false
         deliver = onText
         session.finish()
+        if finalReceived { flush(); return }
         // 识别器通常很快给出最终结果；超时就用已经识别出的文字
         let gen = generation
         Task {
@@ -226,6 +264,12 @@ final class SpeechRecognizer: ObservableObject {
         if text.isEmpty { error = "没听清，再说一次吧" } else { onText(text) }
     }
 
+    func cancel() {
+        guard listening || deliver != nil else { return }
+        session.cancel()
+        reset()
+    }
+
     private func reset() {
         generation += 1
         deliver = nil
@@ -238,6 +282,7 @@ final class SpeechRecognizer: ObservableObject {
 final class Speaker {
     static let shared = Speaker()
     private let synth = AVSpeechSynthesizer()
+    func stop() { synth.stopSpeaking(at: .immediate) }
     func say(_ text: String) {
         synth.stopSpeaking(at: .immediate)
         let u = AVSpeechUtterance(string: text)

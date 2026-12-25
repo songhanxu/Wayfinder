@@ -86,7 +86,7 @@ struct ReviewView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                Button { voiceOut.toggle() } label: { Image(systemName: voiceOut ? "speaker.wave.2.fill" : "speaker.slash") }
+                Button { voiceOut.toggle(); if !voiceOut { Speaker.shared.stop() } } label: { Image(systemName: voiceOut ? "speaker.wave.2.fill" : "speaker.slash") }
                     .accessibilityLabel(voiceOut ? "关闭语音朗读" : "开启语音朗读")
             }
             .sheet(item: Binding(get: { draft.map { DraftBox(draft: $0) } }, set: { if $0 == nil { draft = nil } })) { box in
@@ -275,7 +275,9 @@ struct ReviewView: View {
         let account = store.account?.userId
         let day = store.today
         previewId = nil
-        messages.append(ChatMessage(role: "user", content: content))
+        speech.error = nil
+        let retry = error != nil && messages.last?.role == "user" && messages.last?.content == content
+        if !retry { messages.append(ChatMessage(role: "user", content: content)) }
         // 语音发送时保留输入框里没发出去的文字
         if text == input { input = "" }
         thinking = true

@@ -16,7 +16,7 @@ struct ChatComposer: View {
 
     var body: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            if typing || speech == nil { textBar } else if let speech { VoiceBar(speech: speech, placeholder: placeholder, onTap: startTyping, onText: onSend) }
+            if typing || speech == nil { textBar } else if let speech { VoiceBar(speech: speech, busy: busy, placeholder: placeholder, onTap: startTyping, onText: onSend) }
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
@@ -83,7 +83,10 @@ struct ChatComposer: View {
 
 /// 未打字时的胶囊：整条都是“按住说话”，轻点切到打字
 private struct VoiceBar: View {
-    let speech: SpeechRecognizer
+    @ObservedObject var speech: SpeechRecognizer
+    @Environment(\.scenePhase) private var phase
+    @State private var pendingPress: Task<Void, Never>?
+    let busy: Bool
     var placeholder: String
     var onTap: () -> Void
     var onText: (String) -> Void
@@ -94,7 +97,7 @@ private struct VoiceBar: View {
 
     /// 上滑超过这个距离就算取消
     private let cancelDistance: CGFloat = 70
-    /// 短于这个时间松手算轻点（切到打字）。界面在按下的同一帧就变绿，不受它影响
+    /// 只有长按才申请权限和启动麦克风。
     private let tapThreshold: TimeInterval = 0.15
 
     @State private var impact = UIImpactFeedbackGenerator(style: .medium)
@@ -139,9 +142,12 @@ private struct VoiceBar: View {
         .animation(.easeOut(duration: 0.12), value: recording)
         .animation(.easeOut(duration: 0.12), value: cancelling)
         .onAppear {
-            speech.prepare()
             impact.prepare()
         }
+        .onDisappear { cancelPress() }
+        .onChange(of: phase) { _, value in if value != .active { cancelPress() } }
+        .onChange(of: busy) { _, value in if value { cancelPress() } }
+        .onChange(of: speech.error) { _, value in if value != nil { cancelPress() } }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(placeholder)
         .accessibilityHint("轻点打字，按住说话，松开发送，上滑取消")
@@ -149,24 +155,32 @@ private struct VoiceBar: View {
         .accessibilityAction { onTap() }
     }
 
+    private func cancelPress() {
+        pendingPress?.cancel()
+        pendingPress = nil
+        pressStart = nil
+        recording = false
+        cancelling = false
+        speech.cancel()
+    }
+
     private func pressBegan() {
+        guard pressStart == nil else { return }
         pressStart = Date()
-        guard SpeechRecognizer.authorized else {
-            // 第一次使用：只申请权限
-            speech.begin()
-            return
+        guard !busy, phase == .active else { return }
+        pendingPress = Task { @MainActor in
+            do { try await Task.sleep(for: .seconds(tapThreshold)) } catch { return }
+            guard !Task.isCancelled, pressStart != nil, speech.begin() else { return }
+            recording = true
+            impact.impactOccurred()
+            heavy.prepare()
+            light.prepare()
+            notice.prepare()
         }
-        // 同一帧变绿 + 震动；录音和识别都在后台队列启动
-        recording = true
-        impact.impactOccurred()
-        heavy.prepare()
-        light.prepare()
-        notice.prepare()
-        if !speech.begin() { recording = false }
     }
 
     private func pressMoved(_ dy: CGFloat) {
-        guard recording else { return }
+        guard pressStart != nil else { return }
         let c = dy < -cancelDistance
         if c != cancelling {
             cancelling = c
@@ -177,14 +191,16 @@ private struct VoiceBar: View {
     }
 
     private func pressEnded(_ moved: Bool, _ cancelledBySystem: Bool) {
-        let held = pressStart.map { Date().timeIntervalSince($0) } ?? 0
+        guard let start = pressStart else { return }
+        pendingPress?.cancel()
+        pendingPress = nil
+        let held = Date().timeIntervalSince(start)
         pressStart = nil
-        if cancelledBySystem {
+        if cancelledBySystem || busy && recording {
             speech.end(send: false) { _ in }
-        } else if held < tapThreshold && !moved {
-            // 轻点：丢掉刚开始的录音，切到打字
-            speech.end(send: false) { _ in }
-            if recording || SpeechRecognizer.authorized { onTap() }
+        } else if !recording && held < tapThreshold && !moved {
+            speech.error = nil
+            onTap()
         } else if recording {
             if cancelling {
                 notice.notificationOccurred(.warning)

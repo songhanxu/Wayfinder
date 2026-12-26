@@ -874,3 +874,18 @@ test('plan confirmation, shortening, atomic replacement and undo', async t => {
   await accept(await api(path+'/undo-preview',token,{}));
   assert.equal((await current()).deadline,g.deadline);
 });
+
+test('first action keeps total effort and rejects repeated split',async t=>{
+  const {api,guest}=await start(t);
+  const {token}=await guest();
+  const {today}=await api('state',token);
+  const {addDays}=await import('../src/lib/date.ts');
+  const g=await api('goals',token,{title:'考试',deadline:addDays(today,30),weeklyHours:6});
+  const task=g.tasks.find(x=>x.estimateHours>=0.5);
+  const path='goals/'+g.id+'/tasks/'+task.id+'/split';
+  const hours=task.estimateHours;
+  const next=await api(path,token,{hours});
+  assert.equal(next.tasks[0].due,today);
+  assert.equal(next.tasks.find(x=>x.id===task.id).estimateHours+next.tasks[0].estimateHours,hours);
+  await api(path,token,{hours},'POST',409);
+});

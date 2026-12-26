@@ -102,6 +102,7 @@ struct NewGoalSheet: View {
     @State private var fixed = true
     @State private var suggestions: [GoalSuggestion]?
     @State private var previewGoal: Goal?
+    @State private var askAI = false
 
     private var profileBudget: Double {
         max(1, store.state?.profile.weeklyHours ?? 8)
@@ -185,8 +186,8 @@ struct NewGoalSheet: View {
                         Text("可以调整").tag(false)
                     }
                     .pickerStyle(.segmented)
-                    DatePicker(fixed ? "考试 / 截止日期" : "计划完成日期", selection: $deadline, in: Date().addingTimeInterval(7 * 86400)..., displayedComponents: .date)
-                    Stepper("每周投入 \(Int(hours)) 小时", value: $hours, in: 1 ... 30)
+                    DatePicker(fixed ? "考试 / 截止日期" : "计划完成日期", selection: $deadline, in: Date().addingTimeInterval(86400)..., displayedComponents: .date)
+                    Stepper("每周投入 \(Int(hours)) 小时", value: $hours, in: 1 ... 40)
                     if totalAfterAdd > profileBudget {
                         Label {
                             Text("当前进行中目标已占 \(activeUsedHours.formatted()) 小时/周，加上本目标合计 \(totalAfterAdd.formatted()) 小时，超出你设定的每周 \(profileBudget.formatted()) 小时预算。")
@@ -205,7 +206,7 @@ struct NewGoalSheet: View {
                 if !hoursInitialized {
                     hoursInitialized = true
                     let remaining = max(1, profileBudget - activeUsedHours)
-                    hours = min(30, max(1, activeUsedHours > 0 ? remaining : profileBudget))
+                    hours = min(40, max(1, activeUsedHours > 0 ? remaining : profileBudget))
                 }
             }
             .task {
@@ -217,10 +218,17 @@ struct NewGoalSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     AsyncButton {
+                        if let info = store.account, info.aiAvailable == true, info.aiConsent != true, info.aiDecided == false {
+                            askAI = true
+                            return
+                        }
                         previewGoal = try await store.api.request("/goals/preview", body: ["title": .s(title), "why": .s(combinedWhy), "deadline": .s(DateUtil.string(deadline)), "deadlineType": .s(fixed ? "fixed" : "flexible"), "weeklyHours": .n(hours)] as [String: JSONValue], as: Goal.self)
                     } label: { Text("预览计划").bold() }
                         .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
+            }
+            .sheet(isPresented: $askAI) {
+                if let info = store.account { AIChoiceView(info: info) { askAI = false } }
             }
             .sheet(item: $previewGoal) { initial in
                 GoalPreviewSheet(
@@ -232,8 +240,8 @@ struct NewGoalSheet: View {
                     onConfirmed: { saved in
                         previewGoal = nil
                         dismiss()
-                        router.goalPath = [saved.id]
-                        router.tab = .goals
+                        router.goalPath = []
+                        router.tab = .today
                     }
                 )
             }
@@ -282,6 +290,12 @@ struct GoalDetailView: View {
                     if !g.why.isEmpty { Text("因为：\(g.why)") }
                 }
 
+                Section {
+                    Button("调整时间、重排或查看历史") { editingGoal = true }
+                    if store.account?.canChat == true {
+                        Button("和路书对话调整计划") { router.openPlanAdjust(goalId: g.id, goalTitle: g.title) }
+                    }
+                }
                 ForEach(g.milestones) { m in
                     let ts = g.tasks.filter { $0.milestoneId == m.id }
                     let cur = store.today >= m.start && store.today <= m.end
@@ -307,8 +321,8 @@ struct GoalDetailView: View {
                         }
                     } header: {
                         HStack(spacing: 6) {
-                            Image(systemName: store.today > m.end ? "checkmark.circle.fill" : cur ? "location.circle.fill" : "circle")
-                                .foregroundStyle(store.today > m.end || cur ? Color.wechat : .secondary)
+                            Image(systemName: !ts.isEmpty && ts.allSatisfy({ $0.status == .done }) ? "checkmark.circle.fill" : cur ? "location.circle.fill" : "circle")
+                                .foregroundStyle(cur ? Color.wechat : .secondary)
                             Text(m.title).textCase(nil)
                             Spacer()
                             Text("\(DateUtil.label(m.start))–\(DateUtil.label(m.end))")
@@ -322,12 +336,7 @@ struct GoalDetailView: View {
                     Section {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(missed > 0 ? "有 \(missed) 项任务没跟上" : "觉得计划不太顺手？").font(.headline)
-                            Text(missed > 0 ? "可以让路书自动分析原因，也可以直接对话告诉我想怎么调" : "可以直接和路书对话，随时增删、拆分或挪动任务节奏").font(.subheadline).foregroundStyle(.secondary)
-                        }
-                        Button {
-                            router.openPlanAdjust(goalId: g.id, goalTitle: g.title)
-                        } label: {
-                            Label("和路书对话调整计划", systemImage: "bubble.left.and.text.bubble.right")
+                            Text("分析近期进展，先看看可以怎么调整。").font(.subheadline).foregroundStyle(.secondary)
                         }
                         AsyncButton {
                             try await store.act("/goals/\(g.id)/diagnose")
@@ -644,14 +653,26 @@ private struct ScheduleBudgetSection: View {
 
     private var activeGoals: [Goal] { state.goals.filter { $0.status == "active" } }
     private var budget: Double { max(1, state.profile.weeklyHours) }
-    private var used: Double { activeGoals.reduce(0) { $0 + $1.weeklyHours } }
+    private var used: Double {
+        let start = DateUtil.weekStart(store.today)
+        let end = DateUtil.add(start, days: 6)
+        var total = 0.0
+        for goal in activeGoals {
+            for task in goal.activeTasks {
+                let date = task.doneAt ?? task.due
+                if task.status == .todo && task.due <= end { total += task.estimateHours }
+                if task.status == .done && date >= start && date <= end { total += task.estimateHours }
+            }
+        }
+        return total
+    }
     private var overBudget: Bool { used > budget }
 
     private var upcomingDays: [(day: String, items: [(Goal, GoalTask)])] {
         let endDay = DateUtil.add(store.today, days: 13)
         var map: [String: [(Goal, GoalTask)]] = [:]
         for g in activeGoals {
-            for t in g.activeTasks where t.due >= store.today && t.due <= endDay {
+            for t in g.activeTasks where t.status == .todo && t.due >= store.today && t.due <= endDay {
                 map[t.due, default: []].append((g, t))
             }
         }
@@ -662,7 +683,7 @@ private struct ScheduleBudgetSection: View {
         Section {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
-                    Text("每周时间预算").font(.headline)
+                    Text("本周负荷 · 含积压及已做").font(.headline)
                     Spacer()
                     Text("\(used.formatted()) / \(budget.formatted()) 小时")
                         .font(.subheadline.weight(.semibold))
@@ -670,7 +691,7 @@ private struct ScheduleBudgetSection: View {
                 }
                 ProgressBar(value: min(1.0, used / budget), marker: 1.0)
                 if overBudget {
-                    Label("当前进行中目标总投入超出预算 \((used - budget).formatted()) 小时/周，建议调低部分目标强度或暂停次要目标。", systemImage: "exclamationmark.triangle.fill")
+                    Label("本周估时超出预算 \((used - budget).formatted()) 小时/周，建议调低部分目标强度或暂停次要目标。", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(Color.amber)
                 } else {
@@ -841,7 +862,7 @@ private struct GoalPreviewSheet: View {
     }
 }
 
-private struct EditGoalSheet: View {
+struct EditGoalSheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     var goal: Goal
@@ -945,7 +966,7 @@ private struct EditGoalSheet: View {
     }
 }
 
-private struct EditTaskSheet: View {
+struct EditTaskSheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     var goal: Goal

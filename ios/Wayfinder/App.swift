@@ -18,6 +18,7 @@ enum AppTab: Hashable { case today, goals, review, me }
 
 /// 页面间跳转（例如从“主动发现”跳到目标详情）
 final class Router: ObservableObject {
+    @Published var startFirstGoal = false
     @Published var tab: AppTab = Router.initialTab
 
     /// 调试用：启动参数 -tab review 直接打开复盘页，方便截图
@@ -72,10 +73,7 @@ struct RootView: View {
                 } else if store.account?.privacyAccepted == false {
                     PrivacyGateView()
                 } else if let s = store.state {
-                    if let info = store.account, info.aiAvailable == true, info.aiConsent != true,
-                       info.aiDecided != true, info.aiDecided != nil || legacyChoice != info.userId {
-                        AIChoiceView(info: info) { legacyChoice = info.userId }
-                    } else if s.profile.name.isEmpty && s.goals.isEmpty && s.journals.isEmpty {
+                    if s.profile.name.isEmpty && s.goals.isEmpty && s.journals.isEmpty {
                         WelcomeView()
                     } else {
                         tabs
@@ -114,7 +112,7 @@ struct RootView: View {
         TabView(selection: $router.tab) {
             TodayView().tabItem { Label("今日", systemImage: "sun.max") }.tag(AppTab.today)
             GoalsView().tabItem { Label("计划", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }.tag(AppTab.goals)
-            ReviewView().tabItem { Label("路书", systemImage: "mic.circle.fill") }.tag(AppTab.review)
+            ReviewView().tabItem { Label("复盘", systemImage: "mic.circle.fill") }.tag(AppTab.review)
             ProfileView().tabItem { Label("我的", systemImage: "person") }.tag(AppTab.me)
         }
     }
@@ -158,6 +156,7 @@ struct ConnectView: View {
 }
 
 struct WelcomeView: View {
+    @EnvironmentObject var router: Router
     @EnvironmentObject var store: Store
     @State private var name = ""
     @State private var occupation = ""
@@ -234,6 +233,7 @@ struct WelcomeView: View {
                 VStack(spacing: 12) {
                     AsyncButton {
                         focusedField = nil
+                        router.startFirstGoal = true
                         try await store.act("/profile", method: "PUT", body: ["name": .s(name.trimmingCharacters(in: .whitespaces)), "occupation": .s(occupation.trimmingCharacters(in: .whitespaces)), "weeklyHours": .n(weeklyHours)] as [String: JSONValue])
                     } label: {
                         Text("开始设定第一个目标")
@@ -323,7 +323,7 @@ struct RouteChart: View {
     }
 }
 
-private struct AIChoiceView: View {
+struct AIChoiceView: View {
     @EnvironmentObject private var store: Store
     let info: AccountInfo
     let completed: () -> Void

@@ -30,13 +30,14 @@ struct ReviewView: View {
         get { notes[activeDate] ?? "" }
         nonmutating set { notes[activeDate] = newValue }
     }
+    @State private var quickMode = false
     @State private var enablingAI = false
     @State private var selectedDate = ""
     @State private var confirmClearChat = false
 
     private var activeDate: String { selectedDate.isEmpty ? store.today : selectedDate }
     private var userTurns: Int { messages.filter { $0.role == "user" }.count }
-    private var cloudAIEnabled: Bool { store.account?.aiAvailable == true && store.account?.aiConsent == true }
+    private var cloudAIEnabled: Bool { store.account?.canChat == true && !quickMode }
 
     var body: some View {
         NavigationStack {
@@ -98,6 +99,11 @@ struct ReviewView: View {
                             HStack(spacing: 10) {
                                 Text(error).font(.footnote).foregroundStyle(Color.alertRed)
                                 if self.error != nil, let lastUser = messages.last, lastUser.role == "user", !thinking {
+                                    Button("快速记录") {
+                                        ruleNote = lastUser.content
+                                        quickMode = true
+                                        self.error = nil
+                                    }
                                     Button("重试") { send(lastUser.content) }
                                         .font(.footnote.weight(.semibold))
                                         .buttonStyle(.bordered)
@@ -119,7 +125,7 @@ struct ReviewView: View {
             .safeAreaInset(edge: .bottom) {
                 if cloudAIEnabled { composer }
             }
-            .navigationTitle(activeDate == store.today ? "路书" : "补写 · \(DateUtil.label(activeDate))")
+            .navigationTitle(activeDate == store.today ? "复盘" : "补写 · \(DateUtil.label(activeDate))")
             .safeAreaInset(edge: .top) {
                 Text("AI 生成与规则建议仅供参考").font(.caption2).foregroundStyle(.secondary).padding(.vertical, 3)
                     .frame(maxWidth: .infinity).background(Color.chatBg)
@@ -127,7 +133,11 @@ struct ReviewView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    NavigationLink { JournalView() } label: { Label("历史与趋势", systemImage: "clock.arrow.circlepath") }
                     Menu {
+                        if store.account?.canChat == true {
+                            Button(quickMode ? "返回对话" : "快速记录") { quickMode.toggle() }
+                        }
                         Section("复盘日期") {
                             ForEach([0, -1, -2, -3], id: \.self) { offset in
                                 let d = DateUtil.add(store.today, days: offset)
@@ -290,7 +300,7 @@ struct ReviewView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("基础复盘（规则模式）").font(.headline)
-                Text("当前未开启云端 AI 对话，你可以直接勾选上方当日清单并记录当日的进展与心情，照样生成完整复盘日记。")
+                Text("勾选清单、记录进展和心情，确认后追加到当日复盘。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }

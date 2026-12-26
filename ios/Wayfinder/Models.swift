@@ -479,6 +479,9 @@ struct AccountInfo: Codable {
     var aiProvider: String?
     var aiRemaining: Int?
     var aiUnlimited: Bool?
+    var canChat: Bool {
+        aiAvailable == true && aiConsent == true && (aiUnlimited == true || aiRemaining != 0)
+    }
     var privacyVersion: String?
     var privacyAccepted: Bool?
     var authRequired: Bool

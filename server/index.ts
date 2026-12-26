@@ -733,6 +733,21 @@ route('POST', '/api/patterns/:id/apply', ({ params }) => {
 
 route('GET', '/api/goals/:id/factors', ({ params }) => goalFactors(params.id));
 
+route('POST', '/api/goals/:id/tasks/:tid/split', ({ params, body }) => {
+  const g = goalOf(params.id);
+  const t = g.tasks.find(x => x.id === params.tid);
+  if (!t || t.status !== 'todo' || t.rescheduled || t.estimateHours < 0.5 || t.estimateHours !== body.hours)
+    throw new HttpError(409, '任务已变化，请刷新后重试');
+  if (g.deadlineType === 'fixed' && g.deadline < today()) throw new HttpError(409, '已过截止日期');
+  const m = g.milestones.find(x => x.start <= today() && x.end >= today());
+  t.estimateHours -= 0.25;
+  g.tasks.unshift({id:uid('t_'), goalId:g.id, milestoneId:m?.id ?? t.milestoneId,
+    title:'先做 15 分钟 · '+t.title, due:today(), estimateHours:0.25, status:'todo', manual:true});
+  scan();
+  save();
+  return g;
+});
+
 route('POST', '/api/goals/:id/tasks/:tid/reason', ({ params, body }) => {
   const t = setTaskReason(params.id, params.tid, body.reason);
   scan();

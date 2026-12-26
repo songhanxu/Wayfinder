@@ -4,6 +4,7 @@ struct TodayView: View {
     @EnvironmentObject var store: Store
     @EnvironmentObject var router: Router
     @State private var showStreakSheet = false
+    @State private var recovery: GoalTask?
     @State private var creatingGoal = false
     @State private var presetGoalTitle = ""
 
@@ -22,7 +23,7 @@ struct TodayView: View {
                                     Image(systemName: "mic.fill").foregroundStyle(.white).frame(width: 32, height: 32).background(Color.wechat, in: RoundedRectangle(cornerRadius: 8))
                                     VStack(alignment: .leading) {
                                         Text("花两分钟说说今天").foregroundStyle(.primary)
-                                        Text("做了什么、忙不忙，我会帮你同步进度，不用手动打勾").font(.footnote).foregroundStyle(.secondary)
+                                        Text("核对清单，记录进展和遇到的困难").font(.footnote).foregroundStyle(.secondary)
                                     }
                                     Spacer()
                                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
@@ -64,6 +65,17 @@ struct TodayView: View {
                         }
                     )
                 }
+                .onAppear {
+                    if router.startFirstGoal && !store.demo {
+                        router.startFirstGoal = false
+                        creatingGoal = s.goals.isEmpty
+                    }
+                }
+                .sheet(item: $recovery) { task in
+                    if let goal = s.goals.first(where: { $0.id == task.goalId }) {
+                        RecoverySheet(goal: goal, task: task)
+                    }
+                }
                 .sheet(isPresented: $creatingGoal) {
                     NewGoalSheet(initialTitle: presetGoalTitle)
                 }
@@ -85,7 +97,7 @@ struct TodayView: View {
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("今天的待办都清完了，可以看看本周后续安排")
+                        Text("今天没有到期待办，可以休息或提前开始")
                             .font(.subheadline)
                             .foregroundStyle(Color.wechatInk)
                     }
@@ -162,7 +174,13 @@ struct TodayView: View {
     @ViewBuilder
     private func weekSection(_ s: AppState) -> some View {
         let active = s.goals.filter { $0.status == "active" }
-        if active.isEmpty {
+        if active.isEmpty && !s.goals.isEmpty {
+            Section {
+                Text(s.goals.contains(where: { $0.status == "paused" }) ? "暂无进行中的目标，可在计划中恢复。" : "目标都已结束，回顾一下成果吧。")
+                Button("查看计划") { router.goalPath = []; router.tab = .goals }
+                Button("新建目标") { creatingGoal = true }
+            }
+        } else if active.isEmpty {
             Section {
                 VStack(spacing: 12) {
                     Text("你最近最想完成什么？").font(.headline)
@@ -176,7 +194,7 @@ struct TodayView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
-                        ForEach(["学习新技能", "准备跳槽", "改善身体状态", "完成储蓄计划"], id: \.self) { preset in
+                        ForEach(["雅思考到 7 分", "准备跳槽", "改善身体状态", "完成储蓄计划"], id: \.self) { preset in
                             Button {
                                 presetGoalTitle = preset
                                 creatingGoal = true
@@ -197,17 +215,16 @@ struct TodayView: View {
         } else {
             let ws = DateUtil.weekStart(store.today)
             let we = DateUtil.add(ws, days: 6)
-            let tomorrow = DateUtil.add(store.today, days: 1)
             let tasks = weekTasks(active, from: ws, to: we)
             let done = tasks.filter { $0.1.status == .done }.count
-            let open = tasks.filter { $0.1.status == .todo }
+            let open = weekTasks(active, from: "", to: "9999-12-31").filter { $0.1.status == .todo }
             let next = open.first { $0.1.due <= store.today } ?? open.first
-            let multi = Set(tasks.map { $0.0.id }).count > 1
+            let multi = active.count > 1
             let todayOthers = tasks.filter { $0.1.id != next?.1.id && $0.1.due <= store.today }
-            let laterWeek = tasks.filter { $0.1.id != next?.1.id && $0.1.due > store.today }
+            let laterWeek = tasks.filter { $0.1.id != next?.1.id && $0.1.due > store.today && $0.1.due <= we }
 
             Section {
-                if let g = focusGoal(s) {
+                if let g = next?.0 ?? focusGoal(s) {
                     Button {
                         router.goalPath = [g.id]
                         router.tab = .goals
@@ -232,7 +249,7 @@ struct TodayView: View {
                             } label: { CheckCircle(status: .todo) }
                                 .buttonStyle(.plain)
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(t.due <= store.today ? "今天最重要的事" : "下一件 · \(DateUtil.weekday(t.due))")
+                                Text(t.due < store.today ? "逾期 · \(DateUtil.label(t.due))" : t.due == store.today ? "今天最重要的事" : "下一件 · \(DateUtil.label(t.due))")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(Color.wechatInk)
                                 Text(t.title).font(.headline)
@@ -249,28 +266,19 @@ struct TodayView: View {
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
 
-                            if !g.isFixed || tomorrow <= g.deadline {
+                            if t.estimateHours >= 0.5 && (!g.isFixed || g.deadline >= store.today) {
                                 AsyncButton {
-                                    try await store.act("/goals/\(t.goalId)/tasks/\(t.id)", method: "PATCH", body: ["due": tomorrow])
-                                } label: {
-                                    Text("延到明天").font(.caption)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
+                                    try await store.act("/goals/\(g.id)/tasks/\(t.id)/split", body: ["hours": t.estimateHours])
+                                } label: { Text("先做 15 分钟") }
+                                    .buttonStyle(.bordered).controlSize(.small)
                             }
-
-                            AsyncButton {
-                                try await store.act("/goals/\(t.goalId)/tasks/\(t.id)/reason", body: ["reason": "no_time"])
-                            } label: {
-                                Text("今天没时间").font(.caption)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
+                            Button(t.due > store.today ? "改期" : "今天没时间") { recovery = t }
+                                .buttonStyle(.bordered).controlSize(.small)
                         }
                     }
                     .padding(.vertical, 4)
-                } else if !tasks.isEmpty {
-                    Text("这周的安排都完成了，可以休息一下。").foregroundStyle(.secondary)
+                } else {
+                    Text(tasks.contains { $0.1.status == .skipped } ? "本周有跳过的任务，请检查是否需要重排。" : "暂无待办，可补充行动或确认目标成果。").foregroundStyle(.secondary)
                 }
                 ForEach(todayOthers, id: \.1.id) { g, t in
                     TaskRow(task: t, goalTitle: multi ? g.title : nil)
@@ -278,7 +286,7 @@ struct TodayView: View {
             } header: {
                 HStack { Text("今日行动"); Spacer(); Text(tasks.isEmpty ? "本周没有安排" : "本周 \(done)/\(tasks.count) 项") }
             } footer: {
-                Text("完成后也可以在「路书」对话里告诉我，我会自动打勾。")
+                Text("提前开始会从原任务拆出 15 分钟，剩余时间保留在原任务中。")
             }
 
             if !laterWeek.isEmpty {
@@ -296,7 +304,7 @@ struct TodayView: View {
         for g in goals {
             for t in g.activeTasks where t.due >= from && t.due <= to { out.append((g, t)) }
         }
-        out.sort { $0.1.due < $1.1.due }
+        out.sort { ($0.1.due, $0.0.deadline, $0.1.id) < ($1.1.due, $1.0.deadline, $1.1.id) }
         return out
     }
 
@@ -347,6 +355,7 @@ struct TodayView: View {
 }
 
 struct InsightRow: View {
+    @State private var habitTarget: IDBox?
     @EnvironmentObject var store: Store
     @EnvironmentObject var router: Router
     var insight: Insight
@@ -380,6 +389,7 @@ struct InsightRow: View {
             .padding(.top, 2)
         }
         .padding(.vertical, 4)
+        .sheet(item: $habitTarget) { HabitSheet(habitId: $0.id) }
     }
 
     private func perform(_ a: Insight.Action) {
@@ -388,8 +398,7 @@ struct InsightRow: View {
             router.goalPath = a.targetId.map { [$0] } ?? []
             router.tab = .goals
         case "habit_redesign":
-            router.goalPath = []
-            router.tab = .goals
+            habitTarget = a.targetId.map { IDBox(id: $0) }
         default:
             router.tab = .review
         }
@@ -489,7 +498,7 @@ private struct StreakSummarySheet: View {
                             .background(streak > 0 ? Color.wechat : Color.secondary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
                         VStack(alignment: .leading, spacing: 3) {
                             Text("连续坚持 \(streak) 天").font(.title3.bold())
-                            Text(streak > 0 ? "每天复盘或完成习惯打卡即可延续记录" : "完成今日复盘或打卡，点亮你的第一天")
+                            Text(streak > 0 ? "每天完成任务、复盘或习惯打卡即可延续记录" : "完成今日复盘或打卡，点亮你的第一天")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -551,6 +560,46 @@ private struct StreakSummarySheet: View {
                     Button("完成") { dismiss() }
                 }
             }
+        }
+    }
+}
+
+private struct RecoverySheet: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let goal: Goal
+    let task: GoalTask
+    @State private var date = Calendar.current.date(byAdding: .day, value: 1, to: Date())!
+    @State private var editing = false
+
+    var body: some View {
+        let day = DateUtil.string(date)
+        let others = (store.state?.goals ?? []).filter { $0.status == "active" }
+            .flatMap { $0.activeTasks }.filter { $0.id != task.id && $0.status == .todo && $0.due == day }
+        NavigationStack {
+            Form {
+                Section(task.title) {
+                    DatePicker("安排到", selection: $date, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: .date)
+                    Text("当天另有 \(others.count) 项，改期后共 \((others.reduce(0.0) { $0 + $1.estimateHours } + task.estimateHours).formatted()) 小时")
+                    ForEach(others) { item in Text(item.title).font(.footnote).foregroundStyle(.secondary) }
+                    if goal.isFixed && day > goal.deadline {
+                        Text("超过固定截止日，请换一天或减少计划范围。").foregroundStyle(Color.alertRed)
+                    } else {
+                        AsyncButton {
+                            try await store.act("/goals/\(goal.id)/tasks/\(task.id)", method: "PATCH", body: ["due":day])
+                            dismiss()
+                        } label: { Text("确认改期") }
+                    }
+                }
+                Button("调整每周强度或重排") { editing = true }
+                AsyncButton {
+                    try await store.act("/goals/\(goal.id)/tasks/\(task.id)/reason", body: ["reason":"no_time"])
+                    dismiss()
+                } label: { Text("只记录没时间，计划保持不变") }
+            }
+            .navigationTitle("换个时间").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("关闭") { dismiss() } }
+            .sheet(isPresented: $editing, onDismiss: { dismiss() }) { EditGoalSheet(goal: goal) }
         }
     }
 }

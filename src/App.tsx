@@ -13,8 +13,8 @@ import Welcome from './pages/Welcome';
 export type Tab = 'today' | 'goals' | 'journal' | 'records' | 'explore' | 'profile';
 
 export interface Nav {
-  go: (t: Tab, opts?: { goalId?: string; habitId?: string; startChat?: boolean }) => void;
-  focus: { goalId?: string; habitId?: string; startChat?: boolean };
+  go: (t: Tab, opts?: { goalId?: string; habitId?: string; startChat?: boolean; createGoal?: boolean }) => void;
+  focus: { goalId?: string; habitId?: string; startChat?: boolean; createGoal?: boolean };
 }
 
 export default function App() {
@@ -62,7 +62,7 @@ export default function App() {
     <StoreContext.Provider value={store}>
       <div className="shell">
         {fresh ? (
-          <Welcome />
+          <Welcome onStart={() => nav.go('goals', { createGoal:true })} />
         ) : (
           <>
             {store.demo && (
@@ -86,7 +86,7 @@ export default function App() {
             {tab === 'profile' && <Profile nav={nav} />}
             <nav className="nav" aria-label="主导航">
               <NavBtn tab="today" cur={tab} set={nav.go} icon={<Compass size={21} />} text="今日" />
-              <NavBtn tab="goals" cur={tab} set={nav.go} icon={<Route size={21} />} text="成长" />
+              <NavBtn tab="goals" cur={tab} set={nav.go} icon={<Route size={21} />} text="计划" />
               <button className="mic" aria-label="今日复盘" aria-current={tab === 'journal' ? 'page' : undefined} onClick={() => nav.go('journal', { startChat: true })}>
                 <Mic size={24} />
               </button>

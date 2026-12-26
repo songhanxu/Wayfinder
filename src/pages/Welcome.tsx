@@ -4,10 +4,10 @@ import { useStore } from '../lib/api';
 import { AccountActions } from '../components/Account';
 import { AsyncButton } from '../components/ui';
 
-export default function Welcome() {
+export default function Welcome({onStart}: {onStart: () => void}) {
   const { act } = useStore();
   const [step, setStep] = useState<'intro' | 'form'>('intro');
-  const [f, setF] = useState({ name: '', age: 28, occupation: '', yearsExp: 3, weeklyHours: 6, skills: '' });
+  const [f, setF] = useState({ name: '', occupation: '', weeklyHours: 6, skills: '' });
 
   if (step === 'intro') {
     return (
@@ -32,7 +32,7 @@ export default function Welcome() {
           </AsyncButton>
         </div>
         <AccountActions />
-        <p className="faint" style={{ marginTop: 20 }}>访客记录保存在路书服务器。请在清除浏览器数据前绑定手机号。</p>
+        <p className="faint" style={{ marginTop: 20 }}>访客记录保存在路书服务器。请在清除浏览器数据前注册账号。</p>
       </div>
     );
   }
@@ -43,19 +43,15 @@ export default function Welcome() {
       <h1 style={{ fontSize: 26 }}>先简单认识一下你</h1>
       <p className="muted">这些信息用来判断计划排不排得下。收入等财务信息不需要填。之后都能修改。</p>
       <label className="field"><span>怎么称呼你</span><input className="input" value={f.name} onChange={set('name')} placeholder="例如：小林" /></label>
-      <div className="grid2">
-        <label className="field"><span>年龄</span><input className="input" type="number" value={f.age} onChange={set('age')} /></label>
-        <label className="field"><span>工作年限</span><input className="input" type="number" value={f.yearsExp} onChange={set('yearsExp')} /></label>
-      </div>
       <label className="field"><span>职业</span><input className="input" value={f.occupation} onChange={set('occupation')} placeholder="例如：产品经理" /></label>
       <label className="field"><span>擅长的技能（用逗号分隔）</span><input className="input" value={f.skills} onChange={set('skills')} placeholder="例如：数据分析，写作" /></label>
       <label className="field"><span>下班后每周大概能挤出几个小时（不用乐观，按忙的时候算）</span><input className="input" type="number" value={f.weeklyHours} onChange={set('weeklyHours')} /></label>
       <AsyncButton
         className="btn block"
         disabled={!f.name.trim()}
-        onClick={() => act('/profile', { method: 'PUT', body: { ...f, skills: f.skills.split(/[,，、\s]+/).filter(Boolean) } })}
+        onClick={async () => { await act('/profile', { method: 'PUT', body: { ...f, skills: f.skills.split(/[,，、\s]+/).filter(Boolean) } }); onStart(); }}
       >
-        开始
+        开始设定第一个目标
       </AsyncButton>
     </div>
   );

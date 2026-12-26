@@ -3,7 +3,7 @@ const L = require('../../utils/labels');
 const app = getApp();
 
 Page({
-  data: { phone: '', code: '', cooldown: 0, sending: false, logging: false, devCode: '', error: '', phoneOK: false, codeOK: false },
+  data: { sms: !!(app.globalData.account && app.globalData.account.smsAvailable), username:'', password:'', phone: '', code: '', cooldown: 0, sending: false, logging: false, devCode: '', error: '', phoneOK: false, codeOK: false },
 
   onUnload() { clearInterval(this.timer); },
 
@@ -42,6 +42,21 @@ Page({
     }, 1000);
   },
 
+  credentials(e) { this.setData({[e.currentTarget.dataset.key]:e.detail.value}); },
+  async passwordAuth(e) {
+    const {username,password,logging}=this.data;
+    if (logging || !username.trim() || !password) return;
+    this.setData({logging:true,error:''});
+    try {
+      const r=await api.request('/auth/password/'+e.currentTarget.dataset.action,{body:{username,password}});
+      api.setToken(r.token);
+      this.setData({password:''});
+      await app.boot();
+      wx.reLaunch({url:'/pages/today/today'});
+    } catch (err) {
+      this.setData({logging:false,error:err.message});
+    }
+  },
   async login() {
     if (this.data.logging || !this.data.phoneOK || !this.data.codeOK) return;
     this.setData({ logging: true, error: '' });

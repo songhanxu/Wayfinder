@@ -1,4 +1,17 @@
-<view class="page">
+<view class="page" wx:if="{{preview}}">
+  <view class="title3">{{preview.title}}</view>
+  <view class="sec-foot">每周 {{preview.weeklyHours}} 小时 · 截止 {{preview.deadline}} · {{preview.tasks.length}} 项</view>
+  <view class="group">
+    <view class="row" wx:for="{{preview.tasks}}" wx:key="id">
+      <view class="grow">{{item.title}}<view class="foot">{{item.due}} · {{item.estimateHours}} 小时</view></view>
+      <view class="text-btn" data-id="{{item.id}}" bindtap="remove">移除</view>
+    </view>
+  </view>
+  <view wx:if="{{!preview.tasks.length}}" class="sec-foot">请返回重新生成，至少保留一项任务。</view>
+  <button bindtap="back" disabled="{{saving}}">返回修改</button>
+  <button class="btn block" bindtap="confirm" disabled="{{saving || !preview.tasks.length}}">确认执行</button>
+</view>
+<view class="page" wx:else>
   <view class="sec-head"><text>你想达成什么</text></view>
   <view class="group">
     <view class="row"><input class="field-left" placeholder="例如：12 月 20 日考过雅思 7 分" placeholder-class="placeholder" value="{{title}}" data-k="title" bindinput="onInput" /></view>
@@ -40,5 +53,5 @@
   </view>
   <view class="sec-foot">{{fixed ? '考试、比赛这类日子不能改。落后时我会帮你缩小范围、保住核心任务，而不是往后推。每周投入按工作忙的时候算。' : '落后时可以把截止日往后顺延。每周投入按工作忙的时候算。'}}</view>
 
-  <button class="btn block" style="margin-top:48rpx" hover-class="btn-hover" disabled="{{!title || saving}}" bindtap="save">生成计划</button>
+  <button class="btn block" style="margin-top:48rpx" hover-class="btn-hover" disabled="{{!title || saving}}" bindtap="save">预览计划</button>
 </view>

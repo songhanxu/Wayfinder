@@ -14,7 +14,7 @@ export default function Goals({ nav }: { nav: Nav }) {
   const { state } = useStore();
   const [view, setView] = useState<View>(nav.focus.habitId ? 'habits' : 'goals');
   const [goalId, setGoalId] = useState<string | undefined>(nav.focus.goalId);
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState(!!nav.focus.createGoal);
 
   useEffect(() => {
     if (nav.focus.goalId) setGoalId(nav.focus.goalId);
@@ -26,7 +26,7 @@ export default function Goals({ nav }: { nav: Nav }) {
 
   return (
     <main className="page">
-      <h1 className="page-title">成长</h1>
+      <h1 className="page-title">计划</h1>
       <p className="page-sub">目标、习惯和阶段总结都在这里。每天的复盘会自动更新它们。</p>
       <div className="tabs" role="tablist">
         {(['goals', 'habits', 'reports'] as View[]).map((v) => (
@@ -107,7 +107,7 @@ function NewGoal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: 
   const presets: [string, string][] = [['1 个月', addMonths(today, 1)], ['3 个月', addMonths(today, 3)], ['半年', addMonths(today, 6)], ['1 年', addMonths(today, 12)]];
   const [suggestions, setSuggestions] = useState<GoalSuggestion[] | null>(null);
   useEffect(() => {
-    api<GoalSuggestion[]>('/goals/suggestions').then(setSuggestions).catch(() => setSuggestions([]));
+    api<GoalSuggestion[]>('/goals/suggestions?reservePlan=1').then(setSuggestions).catch(() => setSuggestions([]));
   }, []);
   const pick = (x: GoalSuggestion) => {
     setTitle(x.title);
@@ -115,6 +115,21 @@ function NewGoal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: 
     setDeadline(addDays(today, x.weeks * 7));
   };
 
+  const [preview, setPreview] = useState<Goal | null>(null);
+  if (preview) return <Sheet title="确认计划" onClose={() => setPreview(null)}>
+    <h2>{preview.title}</h2>
+    <p className="muted">每周 {preview.weeklyHours} 小时 · 截止 {preview.deadline} · {preview.tasks.length} 项</p>
+    {preview.tasks.map(t => <div className="row" key={t.id} style={{paddingBlock:10}}>
+      <div className="grow">{t.title}<div className="muted">{t.due} · {t.estimateHours} 小时</div></div>
+      <button className="link" onClick={() => setPreview({...preview,tasks:preview.tasks.filter(x=>x.id!==t.id)})}>移除</button>
+    </div>)}
+    {!preview.tasks.length && <p>请返回重新生成，至少保留一项任务。</p>}
+    <button className="btn ghost block" onClick={()=>setPreview(null)}>返回修改</button>
+    <AsyncButton className="btn block" disabled={!preview.tasks.length} onClick={async()=>{
+      const saved = await act<Goal>('/goals/confirm',{body:preview});
+      onCreated(saved.id);
+    }}>确认执行</AsyncButton>
+  </Sheet>;
   return (
     <Sheet title="设定新目标" onClose={onClose}>
       <label className="field">
@@ -150,23 +165,23 @@ function NewGoal({ onClose, onCreated }: { onClose: () => void; onCreated: (id: 
           {presets.map(([t, d]) => (
             <button key={t} className={`chip ${deadline === d ? 'moss' : ''}`} style={{ border: 0, padding: '5px 12px' }} onClick={() => setDeadline(d)}>{t}</button>
           ))}
-          <input className="input" type="date" value={deadline} min={addDays(today, 7)} onChange={(e) => setDeadline(e.target.value)} style={{ width: 150, padding: '4px 8px' }} />
+          <input className="input" type="date" value={deadline} min={addDays(today, 1)} onChange={(e) => setDeadline(e.target.value)} style={{ width: 150, padding: '4px 8px' }} />
         </div>
       </div>
       <label className="field">
         <span>按工作忙的时候算，每周能投入多少小时：<b className="num">{hours}</b></span>
-        <input type="range" min={1} max={30} value={hours} onChange={(e) => setHours(Number(e.target.value))} />
+        <input type="range" min={1} max={40} value={hours} onChange={(e) => setHours(Number(e.target.value))} />
       </label>
       <AsyncButton
         className="btn block"
         busyText="正在分析你的情况并拆解目标…"
         disabled={!title.trim()}
         onClick={async () => {
-          const g = await act<Goal>('/goals', { body: { title, why, deadline, deadlineType, weeklyHours: hours } });
-          onCreated(g.id);
+          const g = await api<Goal>('/goals/preview', { body: { title, why, deadline, deadlineType, weeklyHours: hours } });
+          setPreview(g);
         }}
       >
-        <Sparkles size={15} />分析并生成计划
+        <Sparkles size={15} />预览计划
       </AsyncButton>
     </Sheet>
   );

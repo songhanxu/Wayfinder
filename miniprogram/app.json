@@ -46,7 +46,7 @@
       },
       {
         "pagePath": "pages/goals/goals",
-        "text": "成长",
+        "text": "计划",
         "iconPath": "images/tab-goals.png",
         "selectedIconPath": "images/tab-goals-on.png"
       },

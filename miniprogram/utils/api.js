@@ -45,7 +45,7 @@ function request(path, opts = {}) {
       timeout: 90000,
       success(res) {
         if (t !== token()) return reject(new Error('账号已切换，请刷新'));
-        if (res.statusCode === 401 && t) {
+        if (res.statusCode === 401 && t && !path.startsWith("/auth/password/")) {
           setToken('');
           const app = getApp();
           app.clearSession();

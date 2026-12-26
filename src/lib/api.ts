@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState } from 'rea
 import type { AppState } from './types';
 
 export interface Account {
+  smsAvailable?: boolean;
   loggedIn: boolean;
   role?: 'user' | 'admin';
   privacyVersion: string;
@@ -43,7 +44,7 @@ export async function api<T = unknown>(path: string, init: { method?: string; bo
     body: init.body ? JSON.stringify(init.body) : undefined,
   });
   if (token && token !== localStorage.getItem(sessionKey)) throw new Error('账号已切换');
-  if (res.status === 401 && token) switchSession();
+  if (res.status === 401 && token && !path.startsWith("/auth/password/")) switchSession();
   if (init.progress && res.body && res.headers.get('content-type')?.includes('ndjson')) {
     const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();
     let buffer='', partial='';

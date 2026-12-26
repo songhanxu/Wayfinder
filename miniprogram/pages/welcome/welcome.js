@@ -11,7 +11,9 @@ Page({
     this.setData({ busy });
     try {
       await fn();
-      wx.reLaunch({ url: '/pages/today/today' });
+      wx.reLaunch({ url: '/pages/today/today', success: () => {
+        if (busy === 'start') wx.navigateTo({url:'/pages/goal-new/goal-new'});
+      }});
     } catch (e) {
       L.alertError(e);
       this.setData({ busy: '' });

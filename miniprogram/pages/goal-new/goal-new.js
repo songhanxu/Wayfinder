@@ -10,7 +10,7 @@ Page({
     const t = app.globalData.today || D.today();
     const p = app.globalData.state && app.globalData.state.profile;
     this.setData({ deadline: D.addDays(t, 84), minDate: D.addDays(t, 1), hours: (p && p.weeklyHours) || 6 });
-    request('/goals/suggestions').then((s) => this.setData({ suggestions: s || [] })).catch(() => this.setData({ suggestions: [] }));
+    request('/goals/suggestions?reservePlan=1').then((s) => this.setData({ suggestions: s || [] })).catch(() => this.setData({ suggestions: [] }));
   },
 
   onInput(e) { this.setData({ [e.currentTarget.dataset.k]: e.detail.value }); },
@@ -31,10 +31,27 @@ Page({
     this.setData({ saving: true });
     wx.showLoading({ title: '正在生成计划' });
     try {
-      const g = await app.act('/goals', {
+      const preview = await request('/goals/preview', {
         body: { title: this.data.title, why: this.data.why, deadline: this.data.deadline, deadlineType: this.data.fixed ? 'fixed' : 'flexible', weeklyHours: this.data.hours },
       });
       wx.hideLoading();
+      this.setData({ preview, saving:false });
+    } catch (e) {
+      wx.hideLoading();
+      L.alertError(e);
+      this.setData({ saving:false });
+    }
+  },
+  back() { if (!this.data.saving) this.setData({preview:null}); },
+  remove(e) {
+    if (!this.data.saving) this.setData({'preview.tasks':this.data.preview.tasks.filter(t=>t.id!==e.currentTarget.dataset.id)});
+  },
+  async confirm() {
+    const {preview,saving}=this.data;
+    if (saving || !preview || !preview.tasks.length) return;
+    this.setData({saving:true});
+    try {
+      const g=await app.act('/goals/confirm',{body:preview});
       wx.redirectTo({ url: `/pages/goal/goal?id=${g.id}` });
     } catch (e) {
       wx.hideLoading();

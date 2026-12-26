@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 import SwiftUI
 
 /// 登录 token 存在钥匙串里，卸载重装前一直有效，不进 iCloud 备份
@@ -92,7 +93,8 @@ struct APIClient {
                     partial += event["text"] ?? ""
                     await progress(partial)
                 default:
-                    return try JSONDecoder().decode(T.self, from: data)
+                    if let raw = data as? T { return raw }
+        return try JSONDecoder().decode(T.self, from: data)
                 }
             }
             throw ServerError(message: "对话中断，请刷新核对执行结果")
@@ -109,6 +111,7 @@ struct APIClient {
             let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
             throw ServerError(message: msg ?? "请求失败（\(status)）", status: status)
         }
+        if let raw = data as? T { return raw }
         return try JSONDecoder().decode(T.self, from: data)
     }
 }
@@ -160,7 +163,34 @@ final class Store: ObservableObject {
     var api: APIClient { APIClient(baseURL: serverURL, token: token) }
     var loggedIn: Bool { token != nil && account?.loggedIn == true && account?.anonymous == false }
 
+    // Cache only task titles and dates, never chat, journal text or credentials.
+    private var snapshotURL: URL? {
+        guard let token else { return nil }
+        let digest = SHA256.hash(data: Data((serverURL + "|" + token).utf8))
+        let name = digest.map { String(format: "%02x", $0) }.joined()
+        return URL.cachesDirectory.appendingPathComponent("actions-" + name)
+    }
+
+    var lastActions: [String] {
+        guard let url = snapshotURL, let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([String].self, from: data)) ?? []
+    }
+
+    private func cacheActions(_ response: StateResponse) {
+        guard let url = snapshotURL else { return }
+        if response.demo == true { return }
+        var pending: [GoalTask] = []
+        for goal in response.state.goals where goal.status == "active" {
+            pending.append(contentsOf: goal.activeTasks.filter { $0.status == .todo })
+        }
+        pending.sort { $0.due < $1.due }
+        let rows: [String] = pending.prefix(10).map { "\($0.due) · \($0.title)" }
+        try? JSONEncoder().encode(rows).write(to: url, options: [.atomic, .completeFileProtection])
+    }
+
     func setToken(_ t: String?) {
+        if let url = snapshotURL { try? FileManager.default.removeItem(at: url) }
+        LocalReminders.cancel()
         state = nil
         account = nil
         error = nil
@@ -205,7 +235,11 @@ final class Store: ObservableObject {
             let current: AccountInfo = try await client.request("/account")
             guard token == session else { return }
             account = current
-            guard current.privacyAccepted == true else { state = nil; error = nil; return }
+            guard current.privacyAccepted == true else {
+                if let url = snapshotURL { try? FileManager.default.removeItem(at: url) }
+                LocalReminders.cancel()
+                state = nil; error = nil; return
+            }
             let r: StateResponse = try await client.request("/state")
             guard token == session else { return }
             state = r.state
@@ -213,6 +247,8 @@ final class Store: ObservableObject {
             today = r.today
             demo = r.demo ?? false
             error = nil
+            cacheActions(r)
+            if !demo { LocalReminders.refresh(r.state, user: current.userId) }
         } catch {
             // token 失效（在别处退出、账户已注销）：回到未登录状态再试一次
             guard token == session else { return }
@@ -260,7 +296,9 @@ final class Store: ObservableObject {
     @discardableResult
     func act<T: Decodable>(_ path: String, method: String = "POST", body: Encodable? = nil, as type: T.Type = Ignored.self) async throws -> T {
         let r: T = try await api.request(path, method: method, body: body ?? [String: String](), as: T.self)
+        if path == "/reset", let url = snapshotURL { try? FileManager.default.removeItem(at: url) }
         await refresh()
+        if error != nil { error = "操作已保存，刷新未完成，请重新连接后核对。" }
         return r
     }
 

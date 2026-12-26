@@ -1,4 +1,5 @@
 import SwiftUI
+import UserNotifications
 
 struct ProfileView: View {
     @EnvironmentObject var store: Store
@@ -80,6 +81,11 @@ struct ProfileView: View {
                     }
 
                     Section {
+                        if !store.demo, let user = store.account?.userId {
+                            NavigationLink { ReminderSettings(user: user) } label: {
+                                settingsRow("bell.fill", .wechat, "本机提醒", subtitle: "每日行动、复盘、截止日和周总结")
+                            }
+                        }
                         NavigationLink { JournalView() } label: {
                             settingsRow("book.fill", .wechat, "记录", subtitle: "复盘时间线与生活影响因素")
                         }
@@ -412,12 +418,10 @@ private struct AccountSecurityView: View {
             Section {
                 AsyncButton {
                     actionError = nil
-                    let exported = try await store.api.request("/export", as: AppState.self)
-                    let enc = JSONEncoder()
-                    enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-                    let data = try enc.encode(exported)
+                    let data = try await store.api.request("/export", as: Data.self)
+                    _ = try JSONSerialization.jsonObject(with: data)
                     let url = FileManager.default.temporaryDirectory.appendingPathComponent("wayfinder-export-\(store.today).json")
-                    try data.write(to: url, options: .atomic)
+                    try data.write(to: url, options: [.atomic, .completeFileProtection])
                     exportURL = url
                 } label: {
                     Label("导出我的全部数据（JSON）", systemImage: "square.and.arrow.up")
@@ -683,5 +687,124 @@ struct EditProfileSheet: View {
 
     private func split(_ s: String) -> [String] {
         s.split(whereSeparator: { "，,、 ".contains($0) }).map(String.init)
+    }
+}
+
+struct LocalReminders: Codable {
+    var morning = false
+    var evening = false
+    var weekly = false
+    var deadlines = false
+    var start = 8
+    var end = 21
+    var quietStart = 22
+    var quietEnd = 7
+    var enabled: Bool { morning || evening || weekly || deadlines }
+
+    static func load(_ user: String) -> Self {
+        guard let data = UserDefaults.standard.data(forKey: "reminders." + user),
+              let preferences = try? JSONDecoder().decode(Self.self, from: data) else { return Self() }
+        return preferences
+    }
+
+    static func cancel() {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
+        center.removeAllDeliveredNotifications()
+    }
+
+    private func quiet(_ hour: Int) -> Bool {
+        quietStart < quietEnd ? (hour >= quietStart && hour < quietEnd)
+            : quietStart != quietEnd && (hour >= quietStart || hour < quietEnd)
+    }
+
+    static func refresh(_ state: AppState, user: String) {
+        let options = load(user)
+        guard options.enabled else { return }
+        options.schedule(state)
+    }
+
+    private func schedule(_ state: AppState) {
+        let center = UNUserNotificationCenter.current()
+        center.removeAllPendingNotificationRequests()
+        func add(_ id: String, _ text: String, _ date: DateComponents, repeats: Bool = true) {
+            let content = UNMutableNotificationContent()
+            content.title = "路书"
+            content.body = text
+            content.sound = .default
+            let trigger = UNCalendarNotificationTrigger(dateMatching: date, repeats: repeats)
+            center.add(UNNotificationRequest(identifier: id, content: content, trigger: trigger), withCompletionHandler: nil)
+        }
+        if morning { add("action", "看看今天能先完成哪一件事。", DateComponents(hour: start, minute: 0)) }
+        if evening { add("review", "花两分钟，记下今天的进展。", DateComponents(hour: end, minute: 0)) }
+        if weekly { add("week", "回顾这一周，安排下一周。", DateComponents(hour: end, minute: 0, weekday: 1)) }
+        if deadlines {
+            let dates = Set(state.goals.filter { $0.status == "active" }.map { $0.deadline })
+            for day in dates.sorted().filter({ $0 > DateUtil.today() }).prefix(50) {
+                let prior = DateUtil.parse(DateUtil.add(day, days: -1))
+                var parts = Calendar.current.dateComponents([.year,.month,.day], from: prior)
+                parts.hour = start
+                parts.minute = 0
+                if let fire = Calendar.current.date(from: parts), fire > Date() {
+                    add("due." + day, "有目标明天到期，请核对剩余行动。", parts, repeats: false)
+                }
+            }
+        }
+    }
+
+    func save(_ state: AppState, user: String) async throws {
+        if enabled {
+            if ((morning || deadlines) && quiet(start)) || ((evening || weekly) && quiet(end)) {
+                throw APIClient.ServerError(message:"提醒时间落在安静时段内，请重新选择。")
+            }
+            guard try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) else {
+                throw APIClient.ServerError(message:"通知未授权，可在系统设置中允许路书发送通知。")
+            }
+        }
+        UserDefaults.standard.set(try JSONEncoder().encode(self), forKey: "reminders." + user)
+        if enabled { schedule(state) } else { Self.cancel() }
+    }
+}
+
+private struct ReminderSettings: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let user: String
+    @State private var options: LocalReminders
+    init(user: String) {
+        self.user = user
+        _options = State(initialValue: LocalReminders.load(user))
+    }
+    private func hour(_ name: String, _ value: Binding<Int>) -> some View {
+        Picker(name, selection: value) {
+            ForEach(0..<24, id: \.self) { h in Text(String(format:"%02d:00",h)).tag(h) }
+        }
+    }
+    var body: some View {
+        Form {
+            Section("行动时间") {
+                Toggle("每日行动", isOn: $options.morning)
+                Toggle("目标截止前一天", isOn: $options.deadlines)
+                hour("提醒时间", $options.start)
+            }
+            Section("回顾时间") {
+                Toggle("每日复盘", isOn: $options.evening)
+                Toggle("周日总结", isOn: $options.weekly)
+                hour("提醒时间", $options.end)
+            }
+            Section {
+                hour("安静开始", $options.quietStart)
+                hour("安静结束", $options.quietEnd)
+            } footer: { Text("按本机时间提醒，起止相同表示不设安静时段。通知不显示目标或日记内容。") }
+        }
+        .navigationTitle("本机提醒")
+        .toolbar {
+            AsyncButton {
+                if let state = store.state {
+                    try await options.save(state, user: user)
+                    dismiss()
+                }
+            } label: { Text("保存") }
+        }
     }
 }

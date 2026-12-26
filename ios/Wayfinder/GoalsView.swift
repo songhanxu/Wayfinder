@@ -788,6 +788,9 @@ private struct GoalPreviewSheet: View {
                     }
                     .padding(.vertical, 4)
 
+                    ForEach(draft.feasibility.risks, id: \.self) { risk in
+                        Text(risk).font(.footnote).foregroundStyle(.secondary)
+                    }
                     HStack(spacing: 10) {
                         Button {
                             regenerate(hours: max(1, draft.weeklyHours - 2))

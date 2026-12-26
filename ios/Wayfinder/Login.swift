@@ -46,6 +46,34 @@ struct PhoneLoginView: View {
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)
+                }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+                if !accepted {
+                    Section {
+                        Toggle("我已阅读并同意以下协议", isOn: $agreed).font(.subheadline)
+                        HStack {
+                            Button("用户协议") { doc = .terms }
+                            Text("·").foregroundStyle(.tertiary)
+                            Button("隐私政策") { doc = .privacy }
+                        }.buttonStyle(.borderless).font(.subheadline)
+                    } footer: {
+                        if !agreed {
+                            Text("请先勾选同意《用户协议》和《隐私政策》，即可登录、注册或直接体验。").foregroundStyle(Color.amber)
+                        }
+                    }
+                }
+                Section {
+                    if onTrial != nil {
+                        Button { Task { await perform(trial: true) } } label: {
+                            Text("用自己的目标试试").font(.subheadline.weight(.medium)).frame(maxWidth: .infinity).padding(.vertical, 12)
+                        }.buttonStyle(.borderedProminent).disabled(!canProceed)
+                        Text("访客记录保存在服务器，依靠本机凭证访问。换机前可在「我的」里升级正式账号。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .listRowBackground(Color.clear)
+                Section {
                     Picker("账号", selection: $mode) {
                         ForEach(Mode.allCases.filter { $0 != .sms || store.account?.smsAvailable != false }, id: \.self) {
                             Text($0.rawValue).tag($0)
@@ -103,20 +131,6 @@ struct PhoneLoginView: View {
                     }
                 }
 
-                if !accepted {
-                    Section {
-                        Toggle("我已阅读并同意以下协议", isOn: $agreed).font(.subheadline)
-                        HStack {
-                            Button("用户协议") { doc = .terms }
-                            Text("·").foregroundStyle(.tertiary)
-                            Button("隐私政策") { doc = .privacy }
-                        }.buttonStyle(.borderless).font(.subheadline)
-                    } footer: {
-                        if !agreed {
-                            Text("请先勾选同意《用户协议》和《隐私政策》，即可登录、注册或直接体验。").foregroundStyle(Color.amber)
-                        }
-                    }
-                }
                 Section {
                     if let error { Text(error).foregroundStyle(Color.alertRed).font(.footnote) }
                     Button {
@@ -129,13 +143,7 @@ struct PhoneLoginView: View {
                             .foregroundStyle(.white).background(Color.wechat, in: RoundedRectangle(cornerRadius: 13))
                     }
                     .disabled(!valid || !canProceed).opacity(valid && canProceed ? 1 : 0.45)
-                    if onTrial != nil {
-                        Button { Task { await perform(trial: true) } } label: {
-                            Text("先体验一下").font(.subheadline.weight(.medium)).frame(maxWidth: .infinity).padding(.vertical, 12)
-                        }.disabled(!canProceed)
-                        Text("访客记录保存在服务器，依靠本机凭证访问。换机前可在「我的」里升级正式账号。")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
+
                 }
                 .buttonStyle(.borderless)
                 .listRowBackground(Color.clear)

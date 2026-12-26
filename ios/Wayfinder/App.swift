@@ -60,7 +60,6 @@ struct RootView: View {
     @State private var splashGone = false
 
     @AppStorage("trialUserID") private var trialUserID = ""
-    @State private var legacyChoice: String?
 
     private var loaded: Bool { store.account?.anonymous == true || store.state != nil || store.account?.privacyAccepted == false || store.error != nil }
     private var readyToDismissSplash: Bool { splashPlayed && loaded }
@@ -88,6 +87,15 @@ struct RootView: View {
                 SplashView { splashPlayed = true }
                     .transition(.opacity)
                     .zIndex(1)
+            }
+        }
+        .safeAreaInset(edge: .top) {
+            if let message = store.error, store.state != nil {
+                HStack {
+                    Text(message).font(.caption)
+                    Spacer()
+                    AsyncButton { await store.refresh() } label: { Text("重试刷新") }
+                }.padding(10).background(.regularMaterial)
             }
         }
         .environmentObject(router)
@@ -129,6 +137,11 @@ struct ConnectView: View {
             Form {
                 Section {
                     Text(error).foregroundStyle(.secondary)
+                }
+                if !store.lastActions.isEmpty {
+                    Section("上次同步的待办 · 只读") {
+                        ForEach(Array(store.lastActions.enumerated()), id: \.offset) { _, row in Text(row) }
+                    }
                 }
                 #if DEBUG
                 Section {

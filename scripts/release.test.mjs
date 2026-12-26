@@ -832,3 +832,22 @@ test('phase 2 workflows: goal preview/confirm, full goal/task edit & delete, reg
   assert.equal(patched.summary, '修订后的复盘摘要');
   assert.equal(patched.mood, 5);
 });
+
+test('backfill keeps its date and daily archives append without replay', async t => {
+  const {api,guest} = await start(t);
+  const {token} = await guest();
+  const {today} = await api('state',token);
+  const {addDays} = await import('../src/lib/date.ts');
+  const date = addDays(today,-1);
+  const g = await api('goals',token,{title:'考试',deadline:addDays(today,21)});
+  const path = 'goals/'+g.id+'/tasks/'+g.tasks[0].id;
+  const done = await api(path,token,{date,status:'done'},'PATCH');
+  assert.equal(done.tasks[0].doneAt,date);
+  await api(path,token,{date:today,status:'todo'},'PATCH',409);
+  for (const content of ['听力','阅读','阅读']) {
+    await api('journal',token,{date,summary:content,messages:[{role:'user',content}]});
+  }
+  const [entry] = (await api('state',token)).state.journals;
+  assert.deepEqual(entry.messages.map(x=>x.content),['听力','阅读']);
+  assert.equal(entry.summary,'听力\n阅读');
+});

@@ -566,9 +566,12 @@ route('PATCH', '/api/goals/:id/tasks/:tid', ({ params, body }) => {
   const g = goalOf(params.id);
   const t = g.tasks.find((x) => x.id === params.tid);
   if (!t) throw notFound('任务');
+  if (body.date !== undefined && (!isDate(body.date) || body.date > today())) throw new HttpError(400, '完成日期无效');
+  if (body.date && t.status === 'done' && t.doneAt && t.doneAt !== body.date)
+    throw new HttpError(409, '任务已在其他日期完成，请先核对原记录');
   if (['todo', 'done', 'skipped'].includes(body.status)) {
     t.status = body.status;
-    t.doneAt = body.status === 'done' ? today() : undefined;
+    t.doneAt = body.status === 'done' ? body.date ?? today() : undefined;
     if (body.status !== 'done') t.evidence = undefined;
   }
   if (body.title !== undefined) t.title = str(body.title, 200) || t.title;
@@ -763,8 +766,9 @@ route('POST', '/api/journal', ({ body }) => {
   const s = db();
   const e = body as JournalEntry;
   if (!isDate(e.date)) throw new HttpError(400, '日期无效');
+  const previous = s.journals.find(j => j.date === e.date);
   const entry: JournalEntry = {
-    id: s.journals.find(j=>j.date===e.date)?.id ?? newJournalId(),
+    id: previous?.id ?? newJournalId(),
     date: e.date,
     messages: messagesOf(e.messages, REVIEW_HISTORY_LIMIT),
     summary: str(e.summary, 1000),
@@ -779,6 +783,18 @@ route('POST', '/api/journal', ({ body }) => {
     memoryCandidates: [],
     tags: (e.tags || []).map((x) => str(x, 20)).slice(0, 8),
   };
+  // Only apply fresh evidence. Replaying old updates could undo later manual edits.
+  if (previous && entry.messages.length) {
+    const delta = unsavedMessages(previous.messages, entry.messages);
+    if (!delta.length) return { entry: previous, insights: [], wrapUp: reviewWrapUp(e.date) };
+    entry.messages = [...previous.messages, ...delta];
+    entry.summary = [...new Set([previous.summary, entry.summary].filter(Boolean))].join('\n');
+    entry.events = [...new Set([...previous.events, ...entry.events])];
+    entry.tags = [...new Set([...previous.tags, ...entry.tags])];
+    entry.sleep ??= previous.sleep;
+  } else if (previous) {
+    throw new HttpError(409, '请通过编辑日记修改已保存的复盘');
+  }
   // 用户勾选保留的记忆
   for (const content of (Array.isArray(body.keepMemories) ? body.keepMemories : []).map((x: unknown) => str(x, 300)).filter(Boolean)) {
     if (duplicate(s,content)) continue;
@@ -788,6 +804,10 @@ route('POST', '/api/journal', ({ body }) => {
   s.journals.unshift(entry);
   s.journals.sort((a, b) => b.date.localeCompare(a.date));
   applyJournal(entry);
+  if (previous) {
+    entry.taskUpdates = [...previous.taskUpdates.filter(old => !entry.taskUpdates.some(u => u.taskId === old.taskId)), ...entry.taskUpdates];
+    entry.habitUpdates = [...(previous.habitUpdates || []).filter(old => !entry.habitUpdates?.some(u => u.habitId === old.habitId)), ...(entry.habitUpdates || [])];
+  }
   // 只有已归档的草稿才可移除，保留整理过程中新增的消息。
   const draft = getChatDraft(entry.date);
   const fresh = scan();

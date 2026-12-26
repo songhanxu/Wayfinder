@@ -20,8 +20,16 @@ struct ReviewView: View {
     @State private var error: String?
     @State private var adjustingGoal: Router.PlanAdjustRequest?
     @State private var previewId: String?
-    @State private var ruleMood = 3
-    @State private var ruleNote = ""
+    @State private var notes: [String: String] = [:]
+    @State private var moods: [String: Int] = [:]
+    private var ruleMood: Int {
+        get { moods[activeDate] ?? 3 }
+        nonmutating set { moods[activeDate] = newValue }
+    }
+    private var ruleNote: String {
+        get { notes[activeDate] ?? "" }
+        nonmutating set { notes[activeDate] = newValue }
+    }
     @State private var enablingAI = false
     @State private var selectedDate = ""
     @State private var confirmClearChat = false
@@ -47,7 +55,7 @@ struct ReviewView: View {
                         if let o = opening, !o.tasks.isEmpty || !o.habits.isEmpty { checklist(o) }
                         if let w = wrapUp {
                             VStack(alignment: .leading, spacing: 8) {
-                                Label("今天的小结", systemImage: "sparkles").font(.caption).foregroundStyle(.secondary)
+                                Label("当日的小结", systemImage: "sparkles").font(.caption).foregroundStyle(.secondary)
                                 ReviewMarkdown(w.text)
                                 if let l = w.lighten {
                                     HStack {
@@ -157,7 +165,10 @@ struct ReviewView: View {
             .confirmationDialog("清空 \(DateUtil.label(activeDate)) 的未归档对话记录？", isPresented: $confirmClearChat, titleVisibility: .visible) {
                 Button("清空对话", role: .destructive) {
                     Task {
-                        _ = try? await store.api.request("/journal/draft?date=\(activeDate)", method: "DELETE", as: [String: String].self)
+                        let day = activeDate
+                        do { _ = try await store.api.request("/journal/draft?date=\(activeDate)", method: "DELETE", as: [String: String].self) }
+                        catch { self.error = error.localizedDescription; return }
+                        guard day == activeDate else { return }
                         messages = [ChatMessage(role: "assistant", content: opening?.greeting ?? fallbackOpening)]
                         previewId = nil
                         error = nil
@@ -167,6 +178,8 @@ struct ReviewView: View {
             .sheet(item: Binding(get: { draft.map { DraftBox(draft: $0) } }, set: { if $0 == nil { draft = nil } })) { box in
                 DraftSheet(draft: box.draft) { w in
                     draft = nil
+                    ruleNote = ""
+                    ruleMood = 3
                     wrapUp = w
                     Task {
                         await store.refresh()
@@ -190,6 +203,9 @@ struct ReviewView: View {
                 Task { await loadOpening() }
             }
             .onChange(of: store.account?.userId) { _, _ in
+                notes = [:]
+                moods = [:]
+                input = ""
                 progress = ""
                 draft = nil
                 wrapUp = nil
@@ -203,6 +219,8 @@ struct ReviewView: View {
     }
 
     private func switchDate(_ date: String) {
+        adjustingGoal = nil
+        input = ""
         selectedDate = date == store.today ? "" : date
         draft = nil
         wrapUp = nil
@@ -214,7 +232,7 @@ struct ReviewView: View {
         Task { await loadOpening() }
     }
 
-    /// 成长 → 复盘：根据选定日期的任务、习惯和落后情况生成开场和今日清单，并恢复当天的云端聊天记录
+    /// 成长 → 复盘：根据选定日期的任务、习惯和落后情况生成开场和当日清单，并恢复当天的云端聊天记录
     private func loadOpening() async {
         let date = activeDate
         let user = store.account?.userId
@@ -230,17 +248,17 @@ struct ReviewView: View {
 
     private func checklist(_ o: ReviewOpening) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("今日清单 · 可以直接点，也可以在聊天里说").font(.caption).foregroundStyle(.secondary)
+            Text("当日清单 · 可以直接点，也可以在聊天里说").font(.caption).foregroundStyle(.secondary)
             ForEach(o.tasks) { t in
                 HStack(spacing: 10) {
                     AsyncButton {
-                        try await store.act("/goals/\(t.goalId)/tasks/\(t.id)", method: "PATCH", body: ["status": t.status == .done ? "todo" : "done"])
+                        try await store.act("/goals/\(t.goalId)/tasks/\(t.id)", method: "PATCH", body: ["date": activeDate, "status": t.status == .done ? "todo" : "done"])
                         await loadOpening()
                     } label: { CheckCircle(status: t.status) }
                         .buttonStyle(.plain)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(t.title).strikethrough(t.status == .done)
-                        Text("\(t.due < store.today ? "逾期" : "今天") · \(t.goalTitle)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        Text("\(t.due < activeDate ? "逾期" : DateUtil.label(t.due)) · \(t.goalTitle)").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
             }
@@ -248,7 +266,7 @@ struct ReviewView: View {
                 let next: JSONValue = h.done == nil ? .b(true) : h.done! ? .b(false) : .null
                 HStack(spacing: 10) {
                     AsyncButton {
-                        try await store.act("/habits/\(h.id)/log", body: ["date": .s(store.today), "done": next] as [String: JSONValue])
+                        try await store.act("/habits/\(h.id)/log", body: ["date": .s(activeDate), "done": next] as [String: JSONValue])
                         await loadOpening()
                     } label: {
                         Image(systemName: h.done == nil ? "circle" : h.done! ? "checkmark.circle.fill" : "xmark.circle.fill")
@@ -272,13 +290,13 @@ struct ReviewView: View {
         VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("基础复盘（规则模式）").font(.headline)
-                Text("当前未开启云端 AI 对话，你可以直接勾选上方今日清单并记录今天的进展与心情，照样生成完整复盘日记。")
+                Text("当前未开启云端 AI 对话，你可以直接勾选上方当日清单并记录当日的进展与心情，照样生成完整复盘日记。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("今天的心情").font(.caption).foregroundStyle(.secondary)
+                Text("当日的心情").font(.caption).foregroundStyle(.secondary)
                 HStack(spacing: 6) {
                     ForEach(1 ... 5, id: \.self) { m in
                         Button { ruleMood = m } label: {
@@ -296,8 +314,8 @@ struct ReviewView: View {
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("今天发生了什么 / 哪些任务卡住了 / 明天的打算").font(.caption).foregroundStyle(.secondary)
-                TextField("写几句今天的记录…", text: $ruleNote, axis: .vertical)
+                Text("当天发生了什么 / 哪些任务卡住了 / 明天的打算").font(.caption).foregroundStyle(.secondary)
+                TextField("写几句当日的记录…", text: Binding(get: { ruleNote }, set: { ruleNote = $0 }), axis: .vertical)
                     .lineLimit(3 ... 6)
                     .padding(10)
                     .background(Color(.tertiarySystemFill), in: RoundedRectangle(cornerRadius: 10))
@@ -305,12 +323,15 @@ struct ReviewView: View {
 
             AsyncButton {
                 let text = ruleNote.trimmingCharacters(in: .whitespacesAndNewlines)
-                let content = "今天心情\(Labels.mood[ruleMood])。\(text)"
-                let extracted = try await store.call("/journal/extract", body: Payload(messages: [ChatMessage(role: "user", content: content)], date: activeDate), as: JournalDraft.self)
+                let content = "当天心情\(Labels.mood[ruleMood])。\(text)"
+                let day = activeDate, mood = ruleMood
+                var extracted = try await store.call("/journal/extract", body: Payload(messages: [ChatMessage(role: "user", content: content)], date: activeDate), as: JournalDraft.self)
+                guard day == activeDate else { return }
+                extracted.mood = mood
+                extracted.moodLabel = Labels.mood[mood]
                 draft = extracted
-                ruleNote = ""
             } label: {
-                Label("整理并保存今日复盘", systemImage: "checkmark.circle.fill")
+                Label("整理复盘 · 确认后追加", systemImage: "checkmark.circle.fill")
                     .font(.subheadline.weight(.semibold))
                     .frame(maxWidth: .infinity)
             }
@@ -549,10 +570,10 @@ struct DraftSheet: View {
                                 }
                             }
                         }
-                    } header: { Text("目标进展 · 写到“成长”") } footer: { Text("这些是我从对话里理解到的，按会写到哪里分了组。可以修改，只有你确认后才会保存。") }
+                    } header: { Text("目标进展 · 同步到计划") } footer: { Text("这些是我从对话里理解到的，按会写到哪里分了组。可以修改，只有你确认后才会保存。") }
                 }
                 if let hs = draft.habitUpdates, !hs.isEmpty {
-                    Section("习惯 · 写到“成长”") {
+                    Section("习惯 · 同步到计划") {
                         ForEach(hs, id: \.habitId) { u in
                             Toggle(isOn: Binding(get: { keepHabits.contains(u.habitId) }, set: { if $0 { keepHabits.insert(u.habitId) } else { keepHabits.remove(u.habitId) } })) {
                                 VStack(alignment: .leading) {
@@ -582,7 +603,7 @@ struct DraftSheet: View {
                         }
                     } header: { Text("没做的和原因") } footer: { Text("原因由 AI 判断，可以改。") }
                 }
-                Section { TextField("概况", text: $draft.summary, axis: .vertical) } header: { Text("今天的我 · 写到“记录”") }
+                Section { TextField("概况", text: $draft.summary, axis: .vertical) } header: { Text("当日的我 · 写到“记录”") }
                 Section {
                     Picker("心情", selection: $draft.mood) { ForEach(1 ... 5, id: \.self) { Text(Labels.mood[$0]).tag($0) } }
                     Stepper("压力 \(draft.stress)/5", value: $draft.stress, in: 1 ... 5)
@@ -592,7 +613,7 @@ struct DraftSheet: View {
                     }
                 }
                 if !draft.events.isEmpty {
-                    Section("今天的事件") { ForEach(draft.events, id: \.self) { ReviewMarkdown.inline($0) } }
+                    Section("当日的事件") { ForEach(draft.events, id: \.self) { ReviewMarkdown.inline($0) } }
                 }
                 if !draft.memoryCandidates.isEmpty {
                     Section {
@@ -602,7 +623,7 @@ struct DraftSheet: View {
                     } header: { Text("要记住的事 · 写到“我的”") } footer: { Text("记住的内容可以随时在“我的”里查看、关闭或删除。") }
                 }
             }
-            .navigationTitle("确认今天的复盘")
+            .navigationTitle("确认 \(DateUtil.label(draft.date)) 的复盘")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -710,7 +731,7 @@ struct JournalView: View {
             if js.isEmpty {
                 VStack(spacing: 8) {
                     Text(goal == nil ? "还没有记录" : "还没有和这个目标有关的复盘").font(.headline)
-                    Text("从今天开始，花几分钟说说今天发生了什么。").font(.subheadline).foregroundStyle(.secondary)
+                    Text("从今天开始，花几分钟说说当天发生了什么。").font(.subheadline).foregroundStyle(.secondary)
                     Button("开始今日复盘") { router.tab = .review }.buttonStyle(.borderedProminent)
                 }
                 .frame(maxWidth: .infinity).padding(.vertical, 16)

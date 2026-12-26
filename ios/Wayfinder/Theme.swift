@@ -24,11 +24,27 @@ extension Color {
 }
 
 enum Labels {
-    static let mood = ["", "很低落", "有点低落", "平静", "不错", "很好"]
+    static var mood: [String] {
+        AppLanguage.currentIsEnglish
+            ? ["", "Very low", "A bit low", "Calm", "Good", "Great"]
+            : ["", "很低落", "有点低落", "平静", "不错", "很好"]
+    }
     static let moodColor: [Color] = [.gray, .alertRed, .amber, .gray, .series[1], .wechat]
-    static let cause = ["too_hard": "任务太难", "no_time": "时间不足", "goal_changed": "目标可能变了", "other": "原因不单一"]
-    static let horizon = ["short": "短期", "mid": "中期", "long": "长期"]
-    static let memory = ["fact": "事实", "preference": "偏好", "pattern": "规律", "concern": "困扰"]
+    static var cause: [String: String] {
+        AppLanguage.currentIsEnglish
+            ? ["too_hard": "Too hard", "no_time": "Not enough time", "goal_changed": "Goal shifted", "other": "Multiple factors"]
+            : ["too_hard": "任务太难", "no_time": "时间不足", "goal_changed": "目标可能变了", "other": "原因不单一"]
+    }
+    static var horizon: [String: String] {
+        AppLanguage.currentIsEnglish
+            ? ["short": "Short-term", "mid": "Mid-term", "long": "Long-term"]
+            : ["short": "短期", "mid": "中期", "long": "长期"]
+    }
+    static var memory: [String: String] {
+        AppLanguage.currentIsEnglish
+            ? ["fact": "Fact", "preference": "Preference", "pattern": "Pattern", "concern": "Concern"]
+            : ["fact": "事实", "preference": "偏好", "pattern": "规律", "concern": "困扰"]
+    }
 }
 
 enum DateUtil {
@@ -54,21 +70,31 @@ enum DateUtil {
 
     static func label(_ s: String) -> String {
         let d = parse(s)
-        return "\(cal.component(.month, from: d))月\(cal.component(.day, from: d))日"
+        let m = cal.component(.month, from: d)
+        let day = cal.component(.day, from: d)
+        if AppLanguage.currentIsEnglish {
+            let months = ["", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+            return "\(months[max(1, min(12, m))]) \(day)"
+        }
+        return "\(m)月\(day)日"
     }
 
     static func weekday(_ s: String) -> String {
-        ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][cal.component(.weekday, from: parse(s)) - 1]
+        let idx = cal.component(.weekday, from: parse(s)) - 1
+        let names = AppLanguage.currentIsEnglish
+            ? ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+            : ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+        return names[max(0, min(6, idx))]
     }
 
     static func relative(_ s: String, to base: String) -> String {
         let n = diff(s, base)
         switch n {
-        case 0: return "今天"
-        case -1: return "昨天"
-        case 1: return "明天"
-        case -6 ... -2: return "\(-n) 天前"
-        case 2 ... 6: return "\(n) 天后"
+        case 0: return L("今天", "Today")
+        case -1: return L("昨天", "Yesterday")
+        case 1: return L("明天", "Tomorrow")
+        case -6 ... -2: return AppLanguage.currentIsEnglish ? "\(-n)d ago" : "\(-n) 天前"
+        case 2 ... 6: return AppLanguage.currentIsEnglish ? "In \(n)d" : "\(n) 天后"
         default: return label(s)
         }
     }

@@ -352,6 +352,9 @@ struct TodayView: View {
 
     private func greeting() -> String {
         let h = Calendar.current.component(.hour, from: Date())
+        if AppLanguage.currentIsEnglish {
+            return h < 6 ? "Late night" : h < 12 ? "Good morning" : h < 18 ? "Good afternoon" : "Good evening"
+        }
         return h < 6 ? "夜深了" : h < 11 ? "早上好" : h < 14 ? "中午好" : h < 18 ? "下午好" : "晚上好"
     }
 }

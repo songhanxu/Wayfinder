@@ -1,7 +1,9 @@
 import Charts
 import SwiftUI
 
-private let fallbackOpening = "今天过得怎么样？可以随便说说，发生了什么、心情如何都行。"
+private var fallbackOpening: String {
+    L("今天过得怎么样？可以随便说说，发生了什么、心情如何都行。", "How did today go? Feel free to share what happened or how you're feeling.")
+}
 
 // MARK: - 每日复盘（微信式对话）
 
@@ -432,7 +434,15 @@ struct ReviewView: View {
     }
 
     private var planQuickPrompts: [String] {
-        [
+        if AppLanguage.currentIsEnglish {
+            return [
+                "This week is packed—shift tasks back by 2 days",
+                "Break down the hardest task into smaller steps",
+                "Adjust my weekly available hours",
+                "Help me trim low-priority tasks",
+            ]
+        }
+        return [
             "这周任务有点紧，帮我往后顺延两天",
             "把难度高的任务拆小一点",
             "想调整每周投入时间",

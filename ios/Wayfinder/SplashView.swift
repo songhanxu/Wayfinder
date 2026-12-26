@@ -21,10 +21,10 @@ struct SplashView: View {
                 .padding(.leading, 16)
                 .frame(width: 160, height: 240, alignment: .topLeading)
             VStack(spacing: 6) {
-                Text("路书")
+                Text(L("路书", "Wayfinder"))
                     .font(.system(size: 30, weight: .semibold))
-                    .tracking(6)
-                Text("把目标走到终点")
+                    .tracking(AppLanguage.currentIsEnglish ? 1 : 6)
+                Text(L("把目标走到终点", "See every goal through"))
                     .font(.subheadline)
                     .opacity(0.85)
             }
@@ -35,7 +35,7 @@ struct SplashView: View {
         }
         .ignoresSafeArea()
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("路书，把目标走到终点")
+        .accessibilityLabel(L("路书，把目标走到终点", "Wayfinder, see every goal through"))
         .onChange(of: scenePhase, initial: true) { _, phase in
             guard phase == .active, !started else { return }
             started = true

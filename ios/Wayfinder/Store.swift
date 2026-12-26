@@ -65,7 +65,7 @@ struct APIClient {
             rawBase = "http://" + rawBase
         }
         guard let url = URL(string: rawBase + "/api" + path) else {
-            throw ServerError(message: "服务器地址无效，请在“我的”里检查")
+            throw ServerError(message: L("服务器地址无效，请在“我的”里检查", "Invalid server URL. Please check Settings."))
         }
         var req = URLRequest(url: url, timeoutInterval: 90)
         req.httpMethod = body == nil ? method : (method == "GET" ? "POST" : method)
@@ -85,7 +85,7 @@ struct APIClient {
                 let data = Data(line.utf8)
                 let event = try JSONDecoder().decode([String:String].self, from: data)
                 if status >= 400 || event["type"] == "error" {
-                    throw ServerError(message: event["error"] ?? "对话中断", status: status)
+                    throw ServerError(message: event["error"] ?? L("对话中断", "Conversation interrupted"), status: status)
                 }
                 switch event["type"] {
                 case "status":
@@ -99,19 +99,19 @@ struct APIClient {
         return try JSONDecoder().decode(T.self, from: data)
                 }
             }
-            throw ServerError(message: "对话中断，请刷新核对执行结果")
+            throw ServerError(message: L("对话中断，请刷新核对执行结果", "Conversation interrupted. Please refresh to check the result."))
         }
         let data: Data
         let resp: URLResponse
         do {
             (data, resp) = try await URLSession.shared.data(for: req)
         } catch {
-            throw ServerError(message: "连不上服务器（\(rawBase)）：\(error.localizedDescription)")
+            throw ServerError(message: L("连不上服务器（\(rawBase)）：\(error.localizedDescription)", "Cannot reach server (\(rawBase)): \(error.localizedDescription)"))
         }
         let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
         if status >= 400 {
             let msg = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
-            throw ServerError(message: msg ?? "请求失败（\(status)）", status: status)
+            throw ServerError(message: msg ?? L("请求失败（\(status)）", "Request failed (\(status))"), status: status)
         }
         if let raw = data as? T { return raw }
         return try JSONDecoder().decode(T.self, from: data)

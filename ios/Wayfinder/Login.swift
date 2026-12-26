@@ -2,7 +2,16 @@ import SwiftUI
 
 struct PhoneLoginView: View {
     var onTrial: (() -> Void)?
-    private enum Mode: String, CaseIterable { case login = "登录", register = "注册", sms = "短信登录" }
+    private enum Mode: String, CaseIterable {
+        case login = "登录", register = "注册", sms = "短信登录"
+        var title: String {
+            switch self {
+            case .login: return L("登录", "Sign In")
+            case .register: return L("注册", "Sign Up")
+            case .sms: return L("短信登录", "SMS")
+            }
+        }
+    }
     @EnvironmentObject private var store: Store
     @Environment(\.dismiss) private var dismiss
     @State private var mode: Mode = .login
@@ -76,7 +85,7 @@ struct PhoneLoginView: View {
                 Section {
                     Picker("账号", selection: $mode) {
                         ForEach(Mode.allCases.filter { $0 != .sms || store.account?.smsAvailable != false }, id: \.self) {
-                            Text($0.rawValue).tag($0)
+                            Text($0.title).tag($0)
                         }
                     }
                     .pickerStyle(.segmented)

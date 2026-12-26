@@ -63,7 +63,7 @@ private final class SpeechSession: @unchecked Sendable {
             let format = input.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0 else {
                 stopEngine()
-                onFail("没有找到可用的麦克风")
+                onFail(L("没有找到可用的麦克风", "No available microphone found"))
                 return
             }
             let req = SFSpeechAudioBufferRecognitionRequest()
@@ -86,7 +86,7 @@ private final class SpeechSession: @unchecked Sendable {
                     self.task?.cancel()
                     self.task = nil
                     self.request = nil
-                    onFail("录音被打断，请重新按住说话")
+                    onFail(L("录音被打断，请重新按住说话", "Recording interrupted. Press and hold to try again."))
                 }
             }
             observer = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { _ in interrupt() }
@@ -100,7 +100,7 @@ private final class SpeechSession: @unchecked Sendable {
         } catch {
             stopEngine()
             request = nil
-            onFail("录音暂时不可用，请结束通话或其他录音后重试（\((error as NSError).code)）")
+            onFail(L("录音暂时不可用，请结束通话或其他录音后重试（\((error as NSError).code)）", "Recording unavailable. End other calls or recordings and retry (\((error as NSError).code))."))
         }
     }
 
@@ -261,7 +261,7 @@ final class SpeechRecognizer: ObservableObject {
         let text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
         session.cancel()
         reset()
-        if text.isEmpty { error = "没听清，再说一次吧" } else { onText(text) }
+        if text.isEmpty { error = L("没听清，再说一次吧", "Didn't catch that. Please try again.") } else { onText(text) }
     }
 
     func cancel() {

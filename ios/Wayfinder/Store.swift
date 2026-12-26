@@ -142,13 +142,15 @@ final class Store: ObservableObject {
         #if targetEnvironment(simulator)
         return "http://localhost:8787"
         #else
-        return "https://hanxusong.asia/wayfinder"
+        return "https://api.lushu.space"
         #endif
     }
 
     init() {
         #if DEBUG && !targetEnvironment(simulator)
-        if serverURL == "http://localhost:8787" || serverURL == "http://127.0.0.1:8787" {
+        if serverURL == "http://localhost:8787"
+            || serverURL == "http://127.0.0.1:8787"
+            || serverURL == "https://hanxusong.asia/wayfinder" {
             serverURL = Store.defaultServer
         }
         #endif

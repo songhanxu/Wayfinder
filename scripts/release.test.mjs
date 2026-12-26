@@ -925,3 +925,20 @@ test('personal recovery requires current password, rotates and consumes the code
   await api('auth/password/login',null,{username,password},'POST',401);
   assert.ok((await api('auth/password/login',null,{username,password:next})).token);
 });
+
+test('goal conversations never overwrite general review drafts',async t=>{
+  const {api,guest}=await start(t);
+  const {token}=await guest();
+  const {today}=await api('state',token);
+  const {addDays}=await import('../src/lib/date.ts');
+  const g=await api('goals',token,{title:'考试',deadline:addDays(today,30)});
+  const send=(content,goalId)=>api('journal/reply',token,{goalId,date:today,messages:[{role:'user',content}]},'POST',503);
+  await send('日常记录');
+  await send('调整计划',g.id);
+  const open=async(suffix='')=>(await api('review/opening?date='+today+suffix,token)).messages;
+  const scope='&goalId='+g.id;
+  assert.equal((await open(scope))[0].content,'调整计划');
+  await api('journal/draft?date='+today+scope,token,null,'DELETE');
+  assert.deepEqual(await open(scope),[]);
+  assert.equal((await open())[0].content,'日常记录');
+});

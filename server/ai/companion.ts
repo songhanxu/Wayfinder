@@ -265,7 +265,7 @@ export async function companionReply(messages: ChatMessage[], date = today(), go
   if (!changed.length) return reply;
   const pending = stage({
     before:draft.before.filter(g=>changed.some(x=>x.id===g.id)), after:changed, undoId:draft.undoId,
-  },date);
+  },goalId ? date+'#'+goalId : date);
   if (!pending) return '没有需要调整的任务，计划保持不变。';
   preview?.(pending.previewId);
   return pending.reply;

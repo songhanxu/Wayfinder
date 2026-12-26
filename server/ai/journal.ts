@@ -73,10 +73,11 @@ interface LLMExtract {
   tags: string[];
 }
 
-export async function extractJournal(messages: ChatMessage[], date = today()): Promise<Omit<JournalEntry, 'id'>> {
+export async function extractJournal(messages: ChatMessage[], date = today(), rulesOnly = false): Promise<Omit<JournalEntry, 'id'>> {
   const tasks = relevantTasks(date);
   const userText = messages.filter((m) => m.role === 'user').map((m) => m.content).join('\n');
   const fallback = ruleExtract(messages, userText, date, tasks);
+  if (rulesOnly) return fallback;
 
   const llm = await chatJSON<LLMExtract>(
     `你负责把用户的每日对话整理成结构化日记。只能依据用户明确说过的内容，不要推测或编造。

@@ -73,7 +73,7 @@ struct ReviewView: View {
                             .padding(12).frame(maxWidth: .infinity, alignment: .leading)
                             .background(Color.chatCard, in: RoundedRectangle(cornerRadius: 10))
                         }
-                        if cloudAIEnabled {
+                        if cloudAIEnabled || (userTurns > 0 && !quickMode) {
                             ForEach(Array(messages.enumerated()), id: \.offset) { i, m in Bubble(message: m).id(i) }
                             if thinking { Bubble(message: ChatMessage(role: "assistant", content: progress.isEmpty ? "…" : progress)).opacity(0.8) }
                             if let id = previewId {
@@ -84,15 +84,19 @@ struct ReviewView: View {
                                         .buttonStyle(.bordered)
                                 }
                                 .disabled(thinking)
-                            } else if userTurns >= 1 && !thinking {
+                            } else if adjustingGoal == nil && userTurns >= 1 && !thinking {
                                 AsyncButton {
-                                    draft = try await store.call("/journal/extract", body: Payload(messages: messages, date: activeDate), as: JournalDraft.self)
+                                    let date = activeDate
+                                    let result = try await store.call("/journal/extract", body: Payload(messages: messages, date: date), as: JournalDraft.self)
+                                    guard date == activeDate, adjustingGoal == nil else { return }
+                                    draft = result
                                 } label: { Label("整理成日记", systemImage: "sparkles") }
                                     .buttonStyle(.borderedProminent)
                                     .tint(userTurns >= 3 ? .wechat : .gray)
                                     .controlSize(.small)
                             }
-                        } else {
+                        }
+                        if !cloudAIEnabled {
                             ruleReviewCard
                         }
                         if let error = error ?? speech.error {
@@ -135,7 +139,7 @@ struct ReviewView: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     NavigationLink { JournalView() } label: { Label("历史与趋势", systemImage: "clock.arrow.circlepath") }
                     Menu {
-                        if store.account?.canChat == true {
+                        if store.account?.canChat == true && adjustingGoal == nil {
                             Button(quickMode ? "返回对话" : "快速记录") { quickMode.toggle() }
                         }
                         Section("复盘日期") {
@@ -176,9 +180,11 @@ struct ReviewView: View {
                 Button("清空对话", role: .destructive) {
                     Task {
                         let day = activeDate
-                        do { _ = try await store.api.request("/journal/draft?date=\(activeDate)", method: "DELETE", as: [String: String].self) }
+                        let scope = adjustingGoal?.goalId
+                        let suffix = scope.map { "&goalId=" + $0 } ?? ""
+                        do { _ = try await store.api.request("/journal/draft?date=\(day)\(suffix)", method: "DELETE", as: [String: String].self) }
                         catch { self.error = error.localizedDescription; return }
-                        guard day == activeDate else { return }
+                        guard day == activeDate, scope == adjustingGoal?.goalId else { return }
                         messages = [ChatMessage(role: "assistant", content: opening?.greeting ?? fallbackOpening)]
                         previewId = nil
                         error = nil
@@ -246,12 +252,14 @@ struct ReviewView: View {
     private func loadOpening() async {
         let date = activeDate
         let user = store.account?.userId
-        guard let o = try? await store.api.request("/review/opening?date=\(date)", as: ReviewOpening.self),
-              date == activeDate, user == store.account?.userId else { return }
+        let scope = adjustingGoal?.goalId
+        let suffix = scope.map { "&goalId=" + $0 } ?? ""
+        guard let o = try? await store.api.request("/review/opening?date=\(date)\(suffix)", as: ReviewOpening.self),
+              date == activeDate, scope == adjustingGoal?.goalId, user == store.account?.userId else { return }
         opening = o
         if let saved = o.messages, !saved.isEmpty {
             if messages.count <= 1 { messages = saved }
-        } else if messages.count == 1, messages[0].role == "assistant" {
+        } else if scope == nil, messages.count == 1, messages[0].role == "assistant" {
             messages = [ChatMessage(role: "assistant", content: o.greeting)]
         }
     }
@@ -335,7 +343,7 @@ struct ReviewView: View {
                 let text = ruleNote.trimmingCharacters(in: .whitespacesAndNewlines)
                 let content = "当天心情\(Labels.mood[ruleMood])。\(text)"
                 let day = activeDate, mood = ruleMood
-                var extracted = try await store.call("/journal/extract", body: Payload(messages: [ChatMessage(role: "user", content: content)], date: activeDate), as: JournalDraft.self)
+                var extracted = try await store.call("/journal/extract", body: Payload(messages: [ChatMessage(role: "user", content: content)], date: activeDate, rulesOnly: true), as: JournalDraft.self)
                 guard day == activeDate else { return }
                 extracted.mood = mood
                 extracted.moodLabel = Labels.mood[mood]
@@ -389,7 +397,7 @@ struct ReviewView: View {
                         Image(systemName: "slider.horizontal.3").font(.caption).foregroundStyle(Color.wechatInk)
                         Text("正在调整「\(title)」").font(.caption.weight(.medium)).foregroundStyle(.secondary).lineLimit(1)
                         Spacer()
-                        Button { adjustingGoal = nil } label: {
+                        Button { switchDate(activeDate) } label: {
                             Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.tertiary)
                         }
                         .buttonStyle(.plain)
@@ -435,12 +443,17 @@ struct ReviewView: View {
     private func consumePlanAdjustRequest() {
         guard let req = router.planAdjustRequest else { return }
         router.planAdjustRequest = nil
+        selectedDate = ""
+        quickMode = false
+        draft = nil
+        input = ""
+        wrapUp = nil
+        error = nil
         adjustingGoal = req
         previewId = nil
         let prompt = "好的，我们一起来调整「\(req.goalTitle)」的计划。你可以直接告诉我哪里不太合适——比如某几天没空想挪一下、任务太密想精简或拆小、或者想修改每周投入和截止日期。"
-        if messages.last?.content != prompt {
-            messages.append(ChatMessage(role: "assistant", content: prompt))
-        }
+        messages = [ChatMessage(role: "assistant", content: prompt)]
+        Task { await loadOpening() }
     }
 
     private struct Decision: Encodable {
@@ -458,7 +471,6 @@ struct ReviewView: View {
                 let result = try await store.act("/plan/decision", body: Decision(previewId: id, accept: accept), as: [String:String].self)
                 guard previewId == id else { return }
                 previewId = nil
-                adjustingGoal = nil
                 if let text = result["reply"] { messages.append(ChatMessage(role: "assistant", content: text)) }
                 await loadOpening()
             } catch {
@@ -513,6 +525,7 @@ struct ReviewView: View {
         var messages: [ChatMessage]
         var date: String
         var goalId: String? = nil
+        var rulesOnly: Bool? = nil
     }
 }
 

@@ -606,7 +606,7 @@ route('POST', '/api/goals/:id/edit-preview', async ({params,body}) => {
   const after = editGoal(before,body);
   if (body.regenerate) await regenerate(after);
   validateSchedule(after);
-  const preview = stage({before:[before],after:[after]}, today());
+  const preview = stage({before:[before],after:[after]}, 'manual');
   if (!preview) throw new HttpError(400,'计划没有变化');
   return preview;
 });
@@ -635,7 +635,7 @@ route('GET','/api/goals/:id/history',({params})=>{
 
 route('POST','/api/goals/:id/undo-preview',({params})=>{
   const change = lastChange(params.id);
-  const preview = change && stage(change,today());
+  const preview = change && stage(change,'manual');
   if (!preview) throw new HttpError(409,'暂无可撤销的调整');
   return preview;
 });
@@ -749,6 +749,11 @@ function unsavedMessages(saved: ChatMessage[], draft: ChatMessage[]): ChatMessag
 
 route('GET', '/api/review/opening', ({ query }) => {
   const d = isDate(query.get('date')) ? query.get('date')! : today();
+  const goalId = query.get('goalId');
+  if (goalId) {
+    goalOf(goalId);
+    return {...reviewOpening(d), messages:getChatDraft(d+'#'+goalId) ?? []};
+  }
   const saved = db().journals.find(j => j.date === d)?.messages ?? [];
   const messages = [...saved, ...unsavedMessages(saved, getChatDraft(d) ?? [])].slice(-REVIEW_HISTORY_LIMIT);
   return { ...reviewOpening(d), ...(messages.length ? { messages } : {}) };
@@ -814,7 +819,8 @@ route('POST', '/api/journal/reply', async ({ body,emit }) => {
   // 聊天里可能新建了目标/习惯，或者直接打了卡：有变化时告诉客户端刷新
   const snapshot = () => JSON.stringify([s.memory.length,s.goals.map((g) => [g.id, g.title, g.why, g.deadline, g.weeklyHours, g.tasks.map((t) => [t.status, t.reason, t.due, t.title, t.rescheduled, t.estimateHours])]), s.habits.map((h) => [h.id, h.title, h.cue, h.target, h.logs.length, h.logs.at(-1)])]);
   if (incoming.at(-1)?.role !== 'user' || !incoming.at(-1)?.content.trim()) throw new HttpError(400, '请输入消息');
-  saveChatDraft(date, incoming);
+  const draftKey = body.goalId ? date+'#'+body.goalId : date;
+  saveChatDraft(draftKey, incoming);
   const ai = aiStatus(currentUserId());
   const localMemory=!body.goalId && memoryCommand(incoming.at(-1)!.content);
   if (!localMemory && !ai.aiAvailable) throw new HttpError(503, '云端 AI 暂未配置');
@@ -831,7 +837,7 @@ route('POST', '/api/journal/reply', async ({ body,emit }) => {
     if (snapshot() !== snap) return { error: '部分操作已保存，AI 暂未能生成回复。', created: '1' };
     throw new HttpError(503, '云端 AI 暂时无法回复');
   }
-  saveChatDraft(date, [...incoming, { role: 'assistant', content: reply }]);
+  saveChatDraft(draftKey, [...incoming, { role: 'assistant', content: reply }]);
   const nextSnap = snapshot();
   if (snap!==nextSnap) scan();
   return { reply, previewId, ...(snap !== nextSnap ? { created: '1' } : {}) };
@@ -839,7 +845,8 @@ route('POST', '/api/journal/reply', async ({ body,emit }) => {
 
 route('DELETE', '/api/journal/draft', ({ query }) => {
   const d = isDate(query.get('date')) ? query.get('date')! : today();
-  clearChatDraft(d);
+  const goalId = query.get('goalId');
+  clearChatDraft(goalId ? d+'#'+goalId : d);
   return { ok: true, date: d };
 });
 
@@ -864,7 +871,7 @@ route('PATCH', '/api/journal/:id', ({ params, body }) => {
 route('POST', '/api/journal/extract', async ({ body }) => {
   const messages = messagesOf(body.messages, REVIEW_HISTORY_LIMIT);
   if (!messages.some((m) => m.role === 'user')) throw new HttpError(400, '还没有聊天内容');
-  return extractJournal(messages, isDate(body.date) ? body.date : today());
+  return extractJournal(messages, isDate(body.date) ? body.date : today(), body.rulesOnly === true);
 });
 
 route('POST', '/api/journal', ({ body }) => {

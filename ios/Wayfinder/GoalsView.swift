@@ -755,6 +755,7 @@ private struct GoalPreviewSheet: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
     @State var draft: Goal
+    @State private var editingPreview: GoalTask?
     var onRegenerate: (Double) async throws -> Goal
     var onConfirmed: (Goal) -> Void
     @State private var busy = false
@@ -830,6 +831,7 @@ private struct GoalPreviewSheet: View {
                                         .foregroundStyle(.secondary)
                                 }
                                 Spacer()
+                                Button("编辑") { editingPreview = t }.buttonStyle(.borderless)
                             }
                             .swipeActions {
                                 Button(role: .destructive) {
@@ -847,6 +849,16 @@ private struct GoalPreviewSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
+            .sheet(item: $editingPreview) { task in
+                PreviewTaskEditor(task: task, deadline: draft.deadline) { edited in
+                    guard let i = draft.tasks.firstIndex(where: { $0.id == edited.id }) else { return }
+                    draft.tasks[i] = edited
+                    if let m = draft.milestones.first(where: { $0.start <= edited.due && $0.end >= edited.due }) {
+                        draft.tasks[i].milestoneId = m.id
+                    }
+                    draft.tasks.sort { $0.due < $1.due }
+                }
+            }
             .navigationTitle("确认你的计划")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1302,6 +1314,33 @@ private struct ResultsView: View {
                 try await store.act("/goals/\(goal.id)/results", body:["baseline":baseline,"targetResult":target,"value":value])
                 dismiss()
             } label: { Text("保存") }
+        }
+    }
+}
+
+private struct PreviewTaskEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var task: GoalTask
+    let deadline: String
+    let save: (GoalTask) -> Void
+    var body: some View {
+        let first = Calendar.current.startOfDay(for: Date())
+        NavigationStack {
+            Form {
+                TextField("行动内容", text: $task.title, axis: .vertical)
+                DatePicker("日期", selection: Binding(get: { DateUtil.parse(task.due) },
+                    set: { task.due = DateUtil.string($0) }),
+                    in: first...max(first, DateUtil.parse(deadline)), displayedComponents: .date)
+                Stepper("预计 \(task.estimateHours.formatted()) 小时", value: $task.estimateHours, in: 0.25...8, step: 0.25)
+            }
+            .navigationTitle("编辑预览任务")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { save(task); dismiss() }
+                        .disabled(task.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
         }
     }
 }

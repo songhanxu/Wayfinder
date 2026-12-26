@@ -226,6 +226,7 @@ export function changePassword(userId: string, currentPassword: string, newPassw
     .get(userId) as { identifier: string; secret_hash: string | null } | undefined;
   if (!row || !verifyPassword(currentPassword, row.secret_hash)) return false;
   setPassword(userId, 'password', row.identifier, newPassword);
+  sql().prepare('DELETE FROM recovery_codes WHERE user_id=?').run(userId);
   return true;
 }
 
@@ -335,4 +336,27 @@ export function purgeExpired() {
   const week = new Date(Date.now() - 7 * 86400_000).toISOString();
   sql().prepare('DELETE FROM verification_codes WHERE expires_at < ?').run(week);
   sql().prepare('DELETE FROM sessions WHERE expires_at < ? OR (revoked_at IS NOT NULL AND revoked_at < ?)').run(t, week);
+}
+
+
+export function issueRecoveryCode(userId: string, password: string) {
+  const row = sql().prepare("SELECT secret_hash FROM user_identities WHERE user_id=? AND provider='password'")
+    .get(userId) as {secret_hash:string} | undefined;
+  if (!row || !verifyPassword(password,row.secret_hash)) return null;
+  const code = randomBytes(24).toString('base64url');
+  sql().prepare('INSERT OR REPLACE INTO recovery_codes(user_id,digest) VALUES(?,?)')
+    .run(userId,createHash('sha256').update(code).digest('hex'));
+  return code;
+}
+
+export function recoverAccount(username: string, code: string, password: string) {
+  const digest = createHash('sha256').update(code).digest('hex');
+  return tx(sql(),()=>{
+    const user = findUserByIdentity('password', username);
+    if (!user || user.status !== 'active' || user.role !== 'user') return false;
+    if (!sql().prepare('DELETE FROM recovery_codes WHERE user_id=? AND digest=?').run(user.id,digest).changes) return false;
+    setPassword(user.id,'password',username,password);
+    revokeAllSessions(user.id);
+    return true;
+  });
 }

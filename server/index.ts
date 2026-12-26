@@ -11,7 +11,7 @@ import { resolve, extname, join } from 'node:path';
 import type { ChatMessage, Habit, JournalEntry, MemoryItem, Profile, SimInput } from '../src/lib/types.ts';
 import { addDays, diffDays, today, weekStart } from '../src/lib/date.ts';
 import { spaceId, REVIEW_HISTORY_LIMIT, clearChatDraft, currentUserId, db, emptyState, enterDemo, exitDemo, getChatDraft, isDemo, now, replace, save, saveChatDraft, uid, withUser } from './db.ts';
-import { PRIVACY_VERSION, acceptPrivacy, addIdentity, bootstrapPasswordAccount, changePassword, createSession, createUser, defaultUserId, deleteUser, findOrCreateByIdentity, findUserByDevice, findUserByIdentity, getUser, issueCode, loginWithPassword, makeRegistered, normalizeIdentifier, listActiveUserIds, listIdentities, purgeExpired, resolveSession, revokeAllSessions, revokeSession, verifyCode } from './store/accounts.ts';
+import { issueRecoveryCode, recoverAccount, PRIVACY_VERSION, acceptPrivacy, addIdentity, bootstrapPasswordAccount, changePassword, createSession, createUser, defaultUserId, deleteUser, findOrCreateByIdentity, findUserByDevice, findUserByIdentity, getUser, issueCode, loginWithPassword, makeRegistered, normalizeIdentifier, listActiveUserIds, listIdentities, purgeExpired, resolveSession, revokeAllSessions, revokeSession, verifyCode } from './store/accounts.ts';
 import { sendLoginCode, smsConfigured } from './sms.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DB_FILE, sql, tx } from './store/sqlite.ts';
@@ -326,6 +326,24 @@ route('POST', '/api/auth/password/login', ({ body, auth }) => {
   if (!user) throw new HttpError(401, '账号或密码不正确');
   const s = createSession(user.id, { client: auth.client, ip: auth.ip });
   return { token: s.token, expiresAt: s.expiresAt, userId: user.id, created: false, claimed: false };
+});
+
+route('POST', '/api/auth/password/recovery-code', ({body,auth})=>{
+  if (!auth.token || getUser(auth.userId)?.role !== 'user') throw new HttpError(403,'仅支持个人密码账号');
+  rateLimit('recovery-code:'+auth.userId,8,3600_000);
+  const code = issueRecoveryCode(auth.userId,String(body.password || ''));
+  if (!code) throw new HttpError(400,'请核对当前密码');
+  return {code};
+});
+
+route('POST','/api/auth/password/recover',({body,auth})=>{
+  const username = str(body.username,64).trim().toLowerCase();
+  const password = typeof body.password === 'string' ? body.password : '';
+  rateLimit('recover-ip:'+auth.ip,20,3600_000);
+  rateLimit('recover-account:'+username,8,3600_000);
+  if (password.trim().length < 8 || password.length > 128) throw new HttpError(400,'新密码需为 8–128 位');
+  if (!recoverAccount(username,str(body.code,100).trim(),password)) throw new HttpError(400,'账号或恢复码无效');
+  return {ok:true};
 });
 
 route('POST', '/api/auth/password/change', ({ body, auth }) => {

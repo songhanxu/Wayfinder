@@ -907,3 +907,21 @@ test('availability, vacation, outcome history and weekday habits',async t=>{
   assert.equal((await api('review/opening?date='+weekStart(today),token)).habits.length,1);
   assert.equal((await api('review/opening?date='+addDays(weekStart(today),1),token)).habits.length,0);
 });
+
+test('personal recovery requires current password, rotates and consumes the code and revokes sessions',async t=>{
+  const {api,guest}=await start(t);
+  const a=await guest(), b=await guest();
+  const username='recover_test', password='example-only-1', next='example-only-2';
+  const {token}=await api('auth/password/register',a.token,{username,password});
+  const path='auth/password/recovery-code';
+  await api(path,token,{password:next},'POST',400);
+  const old=await api(path,token,{password});
+  const {code}=await api(path,token,{password});
+  const reset=(code,status)=>api('auth/password/recover',b.token,{username,password:next,code},'POST',status);
+  await reset(old.code,400);
+  await reset(code,200);
+  await reset(code,400);
+  await api('state',token,null,'GET',401);
+  await api('auth/password/login',null,{username,password},'POST',401);
+  assert.ok((await api('auth/password/login',null,{username,password:next})).token);
+});

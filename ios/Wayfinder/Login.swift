@@ -131,6 +131,10 @@ struct PhoneLoginView: View {
                     }
                 }
 
+                if mode == .login {
+                    NavigationLink("忘记密码？使用恢复码") { RecoveryView(issuing: false) }
+                        .disabled(!canProceed)
+                }
                 Section {
                     if let error { Text(error).foregroundStyle(Color.alertRed).font(.footnote) }
                     Button {
@@ -190,5 +194,58 @@ struct PhoneLoginView: View {
             await store.signIn(token: result.token)
             if onTrial == nil { dismiss() }
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+struct RecoveryView: View {
+    @EnvironmentObject private var store: Store
+    let issuing: Bool
+    @State private var username = ""
+    @State private var password = ""
+    @State private var repeatPassword = ""
+    @State private var code = ""
+    @State private var finished = false
+    private struct Issued: Decodable { var code: String }
+
+    var body: some View {
+        Form {
+            if finished {
+                if issuing {
+                    Section {
+                        Text(code).font(.body.monospaced()).textSelection(.enabled).privacySensitive()
+                    } footer: { Text("仅显示一次。请保存到密码管理器，切勿发给他人。修改密码、重新生成或使用后失效。") }
+                } else {
+                    Text("密码已重置，所有设备需要重新登录。请返回登录页。")
+                }
+            } else {
+                Section {
+                    if !issuing {
+                        TextField("账号", text: $username).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        SecureField("一次性恢复码", text: $code)
+                    }
+                    SecureField(issuing ? "当前密码" : "新密码（8–128 位）", text: $password)
+                    if !issuing { SecureField("确认新密码", text: $repeatPassword) }
+                } footer: {
+                    Text(issuing ? "生成后旧恢复码立即失效。请妥善保管，持有码的人可以重置密码。" : "需要此前在账号安全中生成的恢复码。")
+                }
+                AsyncButton {
+                    if issuing {
+                        let result: Issued = try await store.call("/auth/password/recovery-code", body: ["password":password], as: Issued.self)
+                        code = result.code
+                    } else {
+                        if store.account?.privacyAccepted != true {
+                            await store.acceptPrivacy()
+                            guard store.account?.privacyAccepted == true else { return }
+                        }
+                        let _: Ignored = try await store.call("/auth/password/recover", body: ["username":username,"password":password,"code":code], as: Ignored.self)
+                        code = ""
+                    }
+                    password = ""
+                    repeatPassword = ""
+                    finished = true
+                } label: { Text(issuing ? "生成恢复码" : "重置密码并退出所有设备") }
+                    .disabled(password.isEmpty || (!issuing && (code.isEmpty || username.isEmpty || password != repeatPassword)))
+            }
+        }.navigationTitle(issuing ? "一次性恢复码" : "重置密码")
     }
 }

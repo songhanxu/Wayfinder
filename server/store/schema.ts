@@ -369,4 +369,8 @@ CREATE TABLE plan_changes (
 CREATE INDEX plan_changes_space ON plan_changes(space_id,applied);
 `,
   },
+  {
+    version: 7, name: 'single use account recovery',
+    sql: 'CREATE TABLE recovery_codes (user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE, digest TEXT NOT NULL);',
+  },
 ];

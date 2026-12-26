@@ -407,6 +407,9 @@ private struct AccountSecurityView: View {
                         LabeledContent("角色", value: "管理员")
                     }
                     if hasPasswordIdentity {
+                        if store.account?.role == "user" {
+                            NavigationLink("生成一次性恢复码") { RecoveryView(issuing: true) }
+                        }
                         Button("修改密码") { changingPassword = true }
                     }
                     Button("退出登录") { confirm = .logout }

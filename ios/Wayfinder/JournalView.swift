@@ -129,7 +129,7 @@ struct ReviewView: View {
             .safeAreaInset(edge: .bottom) {
                 if cloudAIEnabled { composer }
             }
-            .navigationTitle(activeDate == store.today ? "复盘" : "补写 · \(DateUtil.label(activeDate))")
+            .navigationTitle(activeDate == store.today ? L("路书", "Wayfinder") : L("补写 · \(DateUtil.label(activeDate))", "Backfill · \(DateUtil.label(activeDate))"))
             .safeAreaInset(edge: .top) {
                 Text("AI 生成与规则建议仅供参考").font(.caption2).foregroundStyle(.secondary).padding(.vertical, 3)
                     .frame(maxWidth: .infinity).background(Color.chatBg)

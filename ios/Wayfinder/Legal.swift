@@ -10,8 +10,8 @@ struct LegalView: View {
     enum Page: String, Identifiable {
         case privacy, terms
         var id: String { rawValue }
-        var title: String { self == .privacy ? "隐私政策" : "用户协议" }
-        var path: String { "/legal/\(rawValue).html" }
+        var title: String { self == .privacy ? L("隐私政策", "Privacy Policy") : L("用户协议", "Terms of Service") }
+        var path: String { "/legal/\(rawValue)\(AppLanguage.currentIsEnglish ? "-en" : "").html" }
     }
 
     var body: some View {

@@ -4,6 +4,7 @@ import type { Goal, Milestone, Task, Feasibility, Profile } from '../../src/lib/
 import { addDays, diffDays, parse, today, weekStart } from '../../src/lib/date.ts';
 import { chatJSON, type GenerateJSON } from '../llm.ts';
 import { db, uid, now, userContext } from '../db.ts';
+import { isEnglish } from '../i18n.ts';
 import { clamp, overlap } from '../text.ts';
 
 export interface GoalInput {
@@ -138,12 +139,24 @@ function fallbackFeasibility(input: GoalInput, t: Template, profile: Profile, we
   return { score, verdict, strengths, gaps, risks };
 }
 
+const GENERIC_EN: Template = {
+  match: /.*/,
+  minHours: 60,
+  keywords: ['goal', 'plan', 'milestone', 'review'],
+  phases: [
+    { title: 'Foundation & Setup', share: 0.3, tasks: ['Break down key milestones and core references', 'Complete first hands-on practice session', 'Identify top gaps and blockers'] },
+    { title: 'Core Execution', share: 0.5, tasks: ['Focus on the highest-impact weekly milestone', 'Complete one deliberate practice block', 'Review progress and refine next week'] },
+    { title: 'Final Polish & Delivery', share: 0.2, tasks: ['Run a full end-to-end check', 'Close remaining gaps and polish output', 'Final review and wrap-up'] },
+  ],
+};
+
 function buildFallback(input: GoalInput, profile: Profile): Omit<Goal, 'id' | 'createdAt'> {
   const start = today();
   const actualDays = Math.max(1, diffDays(input.deadline, start));
   const weeks = Math.max(1, Math.ceil(actualDays / 7));
   const weeklyHours = input.weeklyHours || profile.weeklyHours || 8;
-  const t = TEMPLATES.find((x) => x.match.test(input.title + (input.why || ''))) || GENERIC;
+  const en = isEnglish();
+  const t = en ? GENERIC_EN : (TEMPLATES.find((x) => x.match.test(input.title + (input.why || ''))) || GENERIC);
 
   // 短周期自动压缩阶段数，确保所有阶段严格满足 start <= end <= deadline 且顺序递增
   const selectedPhases = actualDays < 10

@@ -83,21 +83,21 @@ struct ProfileView: View {
                     Section {
                         if !store.demo, let user = store.account?.userId {
                             NavigationLink { ReminderSettings(user: user) } label: {
-                                settingsRow("bell.fill", .wechat, "本机提醒", subtitle: "每日行动、复盘、截止日和周总结")
+                                settingsRow("bell.fill", .wechat, L("本机提醒", "Reminders"), subtitle: L("每日行动、复盘、截止日和周总结", "Daily actions, reviews, deadlines & weekly recap"))
                             }
                         }
                         NavigationLink { JournalView() } label: {
-                            settingsRow("book.fill", .wechat, "记录", subtitle: "复盘时间线与生活影响因素")
+                            settingsRow("book.fill", .wechat, L("记录", "Journal"), subtitle: L("复盘时间线与生活影响因素", "Review timeline & life patterns"))
                         }
                         NavigationLink { ExploreView() } label: {
-                            settingsRow("binoculars.fill", .wechatLink, "探索", subtitle: "人生模拟器、情境对话训练")
+                            settingsRow("binoculars.fill", .wechatLink, L("探索", "Explore"), subtitle: L("人生模拟器、情境对话训练", "Life simulator & roleplay coach"))
                         }
                         NavigationLink { AISettingsView() } label: {
                             HStack(spacing: 12) {
                                 iconBadge("sparkles", Color.series[1])
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text("AI 与记忆").foregroundStyle(.primary)
-                                    Text("云端分析、隐私授权与长期记忆").font(.footnote).foregroundStyle(.secondary)
+                                    Text(L("AI 与记忆", "AI & Memory")).foregroundStyle(.primary)
+                                    Text(L("云端分析、隐私授权与长期记忆", "Cloud AI, privacy controls & memory")).font(.footnote).foregroundStyle(.secondary)
                                 }
                                 Spacer()
                                 Text(aiSummary(usableMemory: usableMemory))
@@ -108,26 +108,34 @@ struct ProfileView: View {
                     }
 
                     Section {
+                        NavigationLink { LanguageSettingsView() } label: {
+                            HStack(spacing: 12) {
+                                iconBadge("globe", .blue)
+                                Text(L("语言", "Language")).foregroundStyle(.primary)
+                                Spacer()
+                                Text(store.language.displayName).font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
                         if !store.demo {
                             AsyncButton { try await store.act("/demo") } label: {
-                                actionRow("eyes", .indigo, "查看示例数据")
+                                actionRow("eyes", .indigo, L("查看示例数据", "Explore Demo Data"))
                             }
                         }
                         Button { legal = .privacy } label: {
-                            actionRow("hand.raised.fill", .gray, "隐私政策")
+                            actionRow("hand.raised.fill", .gray, L("隐私政策", "Privacy Policy"))
                         }
                         Button { legal = .terms } label: {
-                            actionRow("doc.text.fill", .gray, "用户协议")
+                            actionRow("doc.text.fill", .gray, L("用户协议", "Terms of Service"))
                         }
                     } header: {
-                        Text("关于与帮助")
+                        Text(L("通用与关于", "General & About"))
                     }
 
                     Section {
                         NavigationLink { AccountSecurityView() } label: {
                             HStack(spacing: 12) {
                                 iconBadge("person.badge.shield.checkmark.fill", .amber)
-                                Text("账号与安全").foregroundStyle(.primary)
+                                Text(L("账号与安全", "Account & Security")).foregroundStyle(.primary)
                                 Spacer()
                                 if let label = accountSummary {
                                     Text(label).font(.footnote).foregroundStyle(.secondary)
@@ -159,7 +167,7 @@ struct ProfileView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .navigationTitle("我的")
+                .navigationTitle(L("我的", "Me"))
                 .sheet(isPresented: $loggingIn) { PhoneLoginView() }
                 .sheet(item: $legal) { LegalView(page: $0) }
                 #if DEBUG
@@ -359,6 +367,44 @@ private struct AISettingsView: View {
                 Text(desc).font(.caption).foregroundStyle(.secondary)
             }
         }
+    }
+}
+
+private struct LanguageSettingsView: View {
+    @EnvironmentObject var store: Store
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(AppLanguage.allCases) { option in
+                    Button {
+                        guard store.language != option else { return }
+                        store.language = option
+                        Task { await store.refresh() }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(option.displayName).foregroundStyle(.primary)
+                                if option == .system {
+                                    Text(L("根据系统地区与首选语言自动选择中文或英文", "Automatically matches your device language (Chinese or English)"))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer()
+                            if store.language == option {
+                                Image(systemName: "checkmark").foregroundStyle(Color.wechat)
+                            }
+                        }
+                    }
+                }
+            } footer: {
+                Text(L("切换语言会立即生效，AI 回复、语音识别和法律文档也会同步切换。", "Changes take effect immediately across the interface, AI replies, voice input, and legal documents."))
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(L("语言", "Language"))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

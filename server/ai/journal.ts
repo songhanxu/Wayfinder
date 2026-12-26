@@ -5,6 +5,7 @@ import type { BlockReason, ChatMessage, HabitUpdate, JournalEntry, ReviewOpening
 import { addDays, today, diffDays, weekStart, weekday } from '../../src/lib/date.ts';
 import { chatJSON } from '../llm.ts';
 import { db, save, uid } from '../db.ts';
+import { isEnglish } from '../i18n.ts';
 import { goalProgress } from './goal.ts';
 import { NEGATIVE, POSITIVE, STRESS, STRESS_SOURCES, clamp, countHits, overlap, parseSleep, sentences } from '../text.ts';
 
@@ -55,7 +56,7 @@ export function reviewOpening(date = today()): ReviewOpening {
   }
 
   // 开场仅作界面提示，不根据清单生成追问。
-  return { greeting: '今天过得怎么样？', tasks, habits, behind };
+  return { greeting: isEnglish() ? 'How did today go?' : '今天过得怎么样？', tasks, habits, behind };
 }
 
 export { companionReply } from './companion.ts';

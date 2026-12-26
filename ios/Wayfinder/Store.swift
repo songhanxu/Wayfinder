@@ -69,6 +69,8 @@ struct APIClient {
         }
         var req = URLRequest(url: url, timeoutInterval: 90)
         req.httpMethod = body == nil ? method : (method == "GET" ? "POST" : method)
+        req.setValue(AppLanguage.currentAcceptLanguage, forHTTPHeaderField: "Accept-Language")
+        req.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Timezone")
         if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -156,6 +158,11 @@ final class Store: ObservableObject {
     @Published var today = DateUtil.today()
     @Published var demo = false
     @Published var error: String?
+    @Published var language: AppLanguage = AppLanguage.saved {
+        didSet {
+            AppLanguage.saved = language
+        }
+    }
     /// 访客和注册用户都有会话，只有后者可跨设备登录。
     @Published private(set) var token: String?
     @Published var account: AccountInfo?

@@ -4,6 +4,7 @@ import { duplicate, memoryCommand } from './ai/memory.ts';
 import { decide, stage, lastChange, describe } from './ai/changes.ts';
 import { rollPlans } from './ai/goal.ts';
 import { production, provider } from './env.ts';
+import { isEnglish, localizeError, withLocale } from './i18n.ts';
 import { aiStatus, setAIConsent } from './ai-access.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFileSync, existsSync, statSync } from 'node:fs';
@@ -1101,20 +1102,25 @@ function escapeHTML(s: string) {
 
 function legalPage(name: string) {
   const file = resolve(LEGAL_DIR, name + '.html');
+  const en = name.endsWith('-en');
   return readFileSync(file, 'utf8')
-    .replaceAll('{{operator}}', escapeHTML(process.env.OPERATOR_NAME || '【待填写运营主体】'))
-    .replaceAll('{{contact}}', escapeHTML(process.env.CONTACT_EMAIL || '【待填写联系邮箱】'))
-    .replaceAll('{{provider}}', escapeHTML(llmInfo.enabled ? provider + ' · ' + llmInfo.model : '未启用云端 AI'))
+    .replaceAll('{{operator}}', escapeHTML(process.env.OPERATOR_NAME || (en ? '[Operator Name]' : '【待填写运营主体】')))
+    .replaceAll('{{contact}}', escapeHTML(process.env.CONTACT_EMAIL || (en ? '[Contact Email]' : '【待填写联系邮箱】')))
+    .replaceAll('{{provider}}', escapeHTML(llmInfo.enabled ? provider + ' · ' + llmInfo.model : (en ? 'Cloud AI disabled' : '未启用云端 AI')))
     .replaceAll('{{registration}}', escapeHTML(process.env.AI_REGISTRATION || ''));
 }
 
 function send(res: ServerResponse, status: number, data: unknown) {
+  const out = data && typeof data === 'object' && !Array.isArray(data) && typeof (data as Record<string, unknown>).error === 'string'
+    ? { ...(data as Record<string, unknown>), error: localizeError(String((data as Record<string, unknown>).error)) }
+    : data;
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-  res.end(JSON.stringify(data));
+  res.end(JSON.stringify(out));
 }
 
 sql();
-const server = createServer(async (req, res) => {
+const server = createServer((req, res) => {
+  void withLocale(String(req.headers['accept-language'] || ''), String(req.headers['x-timezone'] || ''), async () => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
@@ -1126,16 +1132,17 @@ const server = createServer(async (req, res) => {
     return send(res, 400, { error: '地址无效' });
   }
   if (url.pathname === '/health') return send(res, 200, { ok: true });
-  // 隐私政策、用户协议：App 里和官网上都用这个地址，不需要构建前端也能访问
+  // 隐私政策、用户协议：App 里和官网上都用这个地址，支持中英文版
   if (url.pathname === '/legal' || url.pathname === '/legal/') {
-    res.writeHead(302, { Location: '/legal/privacy.html' }).end();
+    res.writeHead(302, { Location: isEnglish() ? '/legal/privacy-en.html' : '/legal/privacy.html' }).end();
     return;
   }
   if (url.pathname.startsWith('/legal/')) {
-    const doc = /^\/legal\/(privacy|terms)\.(html|json)$/.exec(url.pathname);
+    const doc = /^\/legal\/(privacy|terms)(-en)?\.(html|json)$/.exec(url.pathname);
     if (!doc) return send(res, 404, { error: 'Not found' });
-    const html = legalPage(doc[1]);
-    if (doc[2] === 'json') {
+    const wantEn = Boolean(doc[2]) || url.searchParams.get('lang') === 'en';
+    const html = legalPage(doc[1] + (wantEn ? '-en' : ''));
+    if (doc[3] === 'json') {
       // 小程序直接渲染同一份协议正文。
       const paragraphs = Array.from(html.matchAll(/<(h1|h2|p|li)\b[^>]*>(.*?)<\/\1>/gs), m => ({
         tag: m[1], text: m[2].replace(/<[^>]+>/g, '').replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&'),
@@ -1202,11 +1209,12 @@ const server = createServer(async (req, res) => {
     if (status >= 500) console.error('请求处理失败', status, e.name);
     if (res.destroyed) return;
     if (res.headersSent) {
-      writeEvent({type:'error',error:status>=500?'对话中断，请刷新核对执行结果':e.message});
+      writeEvent({type:'error',error:localizeError(status>=500?'对话中断，请刷新核对执行结果':e.message)});
       return res.end();
     }
     send(res, status, { error: status >= 500 && production && !(err instanceof HttpError) ? '服务暂不可用，请稍后再试' : e.message });
   }
+  });
 });
 const bootstrappedAdmin = bootstrapPasswordAccount(process.env.ADMIN_USERNAME, process.env.ADMIN_PASSWORD);
 if (bootstrappedAdmin) {

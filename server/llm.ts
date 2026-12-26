@@ -5,6 +5,7 @@ import { readCompletion, type Progress } from './ai/stream.ts';
 import { production } from './env.ts';
 import { aiStatus, reserveAI } from './ai-access.ts';
 import { requestUserId } from './db.ts';
+import { languageInstruction } from './i18n.ts';
 
 const API_KEY = process.env.LLM_API_KEY || '';
 const BASE_URL = (process.env.LLM_BASE_URL || 'https://api.deepseek.com/v1').replace(/\/$/, '');
@@ -60,12 +61,16 @@ async function completion(messages: Turn[], opts: CompletionOptions, record: (to
   try {
     const user=requestUserId();
     if (user && !aiStatus(user).aiConsent) throw new Error('AI consent withdrawn');
+    const langHint = languageInstruction();
+    const localizedMessages = langHint
+      ? messages.map((m, idx) => (idx === 0 && m.role === 'system' ? { ...m, content: m.content + langHint } : m))
+      : messages;
     const res = await fetch(`${BASE_URL}/chat/completions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${API_KEY}` },
       body: JSON.stringify({
         model: MODEL,
-        messages,
+        messages: localizedMessages,
         max_tokens: 4096,
         ...(opts.emit ? {stream:true,stream_options:{include_usage:true}} : {}),
         ...(opts.tools ? { tools: opts.tools, tool_choice: 'auto' } : {}),

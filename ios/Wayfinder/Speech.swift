@@ -7,7 +7,6 @@ import SwiftUI
 /// installTap 时会直接崩溃（"format.sampleRate == hwFormat.sampleRate"）。
 private final class SpeechSession: @unchecked Sendable {
     private let queue = DispatchQueue(label: "lushu.speech", qos: .userInteractive)
-    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "zh-CN"))
     private var engine: AVAudioEngine?
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
@@ -37,8 +36,9 @@ private final class SpeechSession: @unchecked Sendable {
         stopEngine()
         task?.cancel()
         task = nil
+        let recognizer = SFSpeechRecognizer(locale: Locale(identifier: AppLanguage.currentSpeechLocale))
         guard let recognizer, recognizer.isAvailable else {
-            onFail("语音识别暂时不可用，可以轻点输入框打字")
+            onFail(L("语音识别暂时不可用，可以轻点输入框打字", "Speech recognition is unavailable. Tap to type instead."))
             return
         }
         do {
@@ -286,7 +286,7 @@ final class Speaker {
     func say(_ text: String) {
         synth.stopSpeaking(at: .immediate)
         let u = AVSpeechUtterance(string: text)
-        u.voice = AVSpeechSynthesisVoice(language: "zh-CN")
+        u.voice = AVSpeechSynthesisVoice(language: AppLanguage.currentSpeechLocale)
         synth.speak(u)
     }
 }

@@ -99,6 +99,8 @@ struct RootView: View {
             }
         }
         .environmentObject(router)
+        .environment(\.locale, store.language.locale)
+        .id(store.language.rawValue)
         .task { await store.start() }
         .onChange(of: store.loggedIn) { _, loggedIn in
             if loggedIn { trialUserID = "" }
@@ -118,10 +120,10 @@ struct RootView: View {
 
     private var tabs: some View {
         TabView(selection: $router.tab) {
-            TodayView().tabItem { Label("今日", systemImage: "sun.max") }.tag(AppTab.today)
-            GoalsView().tabItem { Label("计划", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }.tag(AppTab.goals)
-            ReviewView().tabItem { Label("复盘", systemImage: "mic.circle.fill") }.tag(AppTab.review)
-            ProfileView().tabItem { Label("我的", systemImage: "person") }.tag(AppTab.me)
+            TodayView().tabItem { Label(L("今日", "Today"), systemImage: "sun.max") }.tag(AppTab.today)
+            GoalsView().tabItem { Label(L("计划", "Plan"), systemImage: "point.topleft.down.to.point.bottomright.curvepath") }.tag(AppTab.goals)
+            ReviewView().tabItem { Label(L("路书", "Wayfinder"), systemImage: "mic.circle.fill") }.tag(AppTab.review)
+            ProfileView().tabItem { Label(L("我的", "Me"), systemImage: "person") }.tag(AppTab.me)
         }
     }
 }

@@ -833,6 +833,39 @@ test('phase 2 workflows: goal preview/confirm, full goal/task edit & delete, reg
   assert.equal(patched.mood, 5);
 });
 
+test('bilingual i18n: English Accept-Language localizes errors, fallback plans, opening greeting and legal docs', async t => {
+  const { base, guest } = await start(t);
+  const a = await guest();
+  const enHeaders = { 'Content-Type': 'application/json', Authorization: 'Bearer ' + a.token, 'Accept-Language': 'en-US,en;q=0.9', 'X-Timezone': 'America/New_York' };
+
+  // 1. 英文错误提示
+  const badRes = await fetch(base + '/api/goals', { method: 'POST', headers: enHeaders, body: JSON.stringify({ title: '' }) });
+  assert.equal(badRes.status, 400);
+  const badJson = await badRes.json();
+  assert.equal(badJson.error, 'Please enter a goal.');
+
+  // 2. 英文规则兜底计划
+  const deadline = new Date(Date.now() + 28 * 86400000).toISOString().slice(0, 10);
+  const planRes = await fetch(base + '/api/goals/preview', { method: 'POST', headers: enHeaders, body: JSON.stringify({ title: 'Run a 10K race', deadline, weeklyHours: 5 }) });
+  assert.equal(planRes.status, 200);
+  const plan = await planRes.json();
+  assert.equal(plan.milestones[0].title, 'Foundation & Setup');
+
+  // 3. 英文复盘开场
+  const openRes = await fetch(base + '/api/review/opening', { headers: enHeaders });
+  assert.equal(openRes.status, 200);
+  const open = await openRes.json();
+  assert.equal(open.greeting, 'How did today go?');
+
+  // 4. 英文隐私政策与用户协议
+  const privRes = await fetch(base + '/legal/privacy-en.html');
+  assert.equal(privRes.status, 200);
+  assert.match(await privRes.text(), /Wayfinder · Privacy Policy/);
+  const termsRes = await fetch(base + '/legal/terms-en.html');
+  assert.equal(termsRes.status, 200);
+  assert.match(await termsRes.text(), /Wayfinder · Terms of Service/);
+});
+
 test('backfill keeps its date and daily archives append without replay', async t => {
   const {api,guest} = await start(t);
   const {token} = await guest();

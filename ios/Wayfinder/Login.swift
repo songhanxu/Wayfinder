@@ -40,9 +40,9 @@ struct PhoneLoginView: View {
                                 .font(.system(size: 36))
                                 .foregroundStyle(Color.wechat)
                         }
-                        Text("路书").font(.caption.weight(.semibold)).foregroundStyle(Color.wechatInk)
-                        Text("把目标走到终点").font(.title.bold())
-                        Text("从一个目标，到每天做得到的行动。").foregroundStyle(.secondary).font(.subheadline)
+                        Text(L("路书", "Wayfinder")).font(.caption.weight(.semibold)).foregroundStyle(Color.wechatInk)
+                        Text(L("把目标走到终点", "See every goal through")).font(.title.bold())
+                        Text(L("从一个目标，到每天做得到的行动。", "From one clear goal to doable daily actions.")).foregroundStyle(.secondary).font(.subheadline)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 16)

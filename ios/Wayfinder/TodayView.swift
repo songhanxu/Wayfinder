@@ -36,7 +36,7 @@ struct TodayView: View {
                 }
                 .listStyle(.insetGrouped)
                 .refreshable { await store.boot() }
-                .navigationTitle("今日")
+                .navigationTitle(L("今日", "Today"))
                 .toolbar {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button {

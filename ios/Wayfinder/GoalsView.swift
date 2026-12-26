@@ -37,7 +37,7 @@ struct GoalsView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
-                .navigationTitle("计划")
+                .navigationTitle(L("计划", "Plan"))
                 .toolbar {
                     if view == 0 || view == 1 {
                         Button { creating = true } label: { Image(systemName: "plus") }.accessibilityLabel("新目标")

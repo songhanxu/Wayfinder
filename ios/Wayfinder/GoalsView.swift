@@ -775,7 +775,7 @@ private struct GoalPreviewSheet: View {
                 } header: {
                     Text("计划预览")
                 } footer: {
-                    Text("确认前可以左滑删减不需要的任务，也可以降低每周强度重新排期。")
+                    Text(draft.tasks.isEmpty ? "请重新生成，至少保留一项任务。" : "确认前可以左滑删减不需要的任务，也可以降低每周强度重新排期。")
                 }
 
                 ForEach(draft.milestones) { m in
@@ -821,7 +821,7 @@ private struct GoalPreviewSheet: View {
                         let saved: Goal = try await store.act("/goals/confirm", body: draft, as: Goal.self)
                         onConfirmed(saved)
                     } label: { Text("确认执行").bold() }
-                        .disabled(busy)
+                        .disabled(busy || draft.tasks.isEmpty)
                 }
             }
         }
@@ -850,7 +850,20 @@ private struct EditGoalSheet: View {
     @State private var deadline: Date
     @State private var fixed: Bool
     @State private var hours: Double
-    @State private var confirmRegen = false
+    private struct Change: Decodable {
+        let previewId: String
+        let reply: String
+    }
+    @State private var change: Change?
+    @State private var history: [String] = []
+
+    private func preview(_ regenerate: Bool) async throws {
+        change = try await store.call("/goals/\(goal.id)/edit-preview", body: [
+            "title": .s(title), "why": .s(why), "deadline": .s(DateUtil.string(deadline)),
+            "deadlineType": .s(fixed ? "fixed" : "flexible"), "weeklyHours": .n(hours),
+            "regenerate": .b(regenerate)
+        ] as [String: JSONValue], as: Change.self)
+    }
     @State private var error: String?
 
     init(goal: Goal) {
@@ -879,9 +892,19 @@ private struct EditGoalSheet: View {
                     Stepper("每周投入 \(Int(hours)) 小时", value: $hours, in: 1 ... 40)
                 }
                 Section {
-                    Button("按当前设置重新生成未完成计划") { confirmRegen = true }
+                    AsyncButton { try await preview(true) } label: { Text("预览重新生成的计划") }
                 } footer: {
-                    Text("重新生成会保留你已经完成的任务，只重建未完成的阶段与任务。")
+                    Text("保留已完成、已跳过和手动新增的任务。超出新期限的手动任务请先改期。")
+                }
+                if !history.isEmpty {
+                    Section("调整历史 · 最近在前") {
+                        AsyncButton {
+                            change = try await store.call("/goals/\(goal.id)/undo-preview", body: [String:String](), as: Change.self)
+                        } label: { Text("预览撤销上次调整") }
+                        ForEach(history.indices, id: \.self) { i in
+                            DisclosureGroup("调整记录 \(history.count - i)") { Text(history[i]).font(.footnote) }
+                        }
+                    }
                 }
                 if let error {
                     Section { Text(error).font(.footnote).foregroundStyle(Color.alertRed) }
@@ -892,40 +915,29 @@ private struct EditGoalSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    AsyncButton {
-                        error = nil
-                        do {
-                            try await store.act("/goals/\(goal.id)", method: "PATCH", body: [
-                                "title": .s(title.trimmingCharacters(in: .whitespacesAndNewlines)),
-                                "why": .s(why.trimmingCharacters(in: .whitespacesAndNewlines)),
-                                "deadline": .s(DateUtil.string(deadline)),
-                                "deadlineType": .s(fixed ? "fixed" : "flexible"),
-                                "weeklyHours": .n(hours),
-                            ] as [String: JSONValue])
-                            dismiss()
-                        } catch {
-                            self.error = error.localizedDescription
-                        }
-                    } label: { Text("保存").bold() }
+                    AsyncButton { try await preview(false) } label: { Text("预览修改").bold() }
                         .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
-            .confirmationDialog("保存修改并重新生成未完成计划？", isPresented: $confirmRegen, titleVisibility: .visible) {
-                Button("重新生成") {
-                    Task {
-                        do {
-                            try await store.act("/goals/\(goal.id)", method: "PATCH", body: [
-                                "title": .s(title.trimmingCharacters(in: .whitespacesAndNewlines)),
-                                "why": .s(why.trimmingCharacters(in: .whitespacesAndNewlines)),
-                                "deadline": .s(DateUtil.string(deadline)),
-                                "deadlineType": .s(fixed ? "fixed" : "flexible"),
-                                "weeklyHours": .n(hours),
-                            ] as [String: JSONValue])
-                            try await store.act("/goals/\(goal.id)/regenerate")
-                            dismiss()
-                        } catch {
-                            self.error = error.localizedDescription
-                        }
+            .task {
+                history = (try? await store.api.request("/goals/\(goal.id)/history", as: [String].self)) ?? []
+            }
+            .sheet(isPresented: Binding(get: { change != nil }, set: { if !$0 { change = nil } })) {
+                if let change {
+                    NavigationStack {
+                        ScrollView { Text(change.reply).frame(maxWidth: .infinity, alignment: .leading).padding() }
+                            .navigationTitle("核对调整")
+                            .navigationBarTitleDisplayMode(.inline)
+                            .toolbar {
+                                ToolbarItem(placement: .cancellationAction) { Button("返回") { self.change = nil } }
+                                ToolbarItem(placement: .confirmationAction) {
+                                    AsyncButton {
+                                        try await store.act("/plan/decision", body: ["previewId": .s(change.previewId), "accept": .b(true)] as [String: JSONValue])
+                                        self.change = nil
+                                        dismiss()
+                                    } label: { Text("确认生效") }
+                                }
+                            }
                     }
                 }
             }

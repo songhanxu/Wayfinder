@@ -45,6 +45,7 @@ export interface MemoryItem {
 export type TaskStatus = 'todo' | 'done' | 'skipped';
 
 export interface Task {
+  manual?: boolean;
   id: ID;
   goalId: ID;
   milestoneId: ID;
@@ -113,6 +114,7 @@ export interface Adjustment {
 }
 
 export interface Goal {
+  previewId?: string;
   generationSource?: 'ai' | 'rules';
   plannedThrough?: string;
   id: ID;

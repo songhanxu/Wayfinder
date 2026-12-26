@@ -103,6 +103,14 @@ struct GoalTask: Codable, Identifiable, Hashable {
 }
 
 struct Milestone: Codable, Identifiable {
+    struct Template: Codable {
+        var title: String
+        var weekday: Int?
+        var due: String?
+        var estimateHours: Double
+    }
+    var weekly: [Template]?
+    var oneOff: [Template]?
     var id: String
     var title: String
     var level: String
@@ -147,6 +155,7 @@ struct Adjustment: Codable, Identifiable {
 }
 
 struct Goal: Codable, Identifiable {
+    var keywords: [String]?
     var generationSource: String?
     var id: String
     var title: String

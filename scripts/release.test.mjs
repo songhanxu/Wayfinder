@@ -851,3 +851,26 @@ test('backfill keeps its date and daily archives append without replay', async t
   assert.deepEqual(entry.messages.map(x=>x.content),['听力','阅读']);
   assert.equal(entry.summary,'听力\n阅读');
 });
+
+test('plan confirmation, shortening, atomic replacement and undo', async t => {
+  const {api,guest}=await start(t);
+  const {token}=await guest();
+  const {today}=await api('state',token);
+  const {addDays}=await import('../src/lib/date.ts');
+  const g=await api('goals/preview',token,{title:'雅思考试',deadline:addDays(today,84),deadlineType:'fixed',weeklyHours:6});
+  await api('goals/confirm',token,{...g,tasks:[]},'POST',400);
+  const saved=await api('goals/confirm',token,g);
+  assert.equal((await api('goals/confirm',token,g)).id,saved.id);
+  const path='goals/'+saved.id;
+  const deadline=addDays(today,7);
+  await api(path,token,{deadline},'PATCH',409);
+  const preview=await api(path+'/edit-preview',token,{deadline,regenerate:true});
+  const current=async()=> (await api('state',token)).state.goals[0];
+  assert.equal((await current()).deadline,g.deadline);
+  const accept=p=>api('plan/decision',token,{previewId:p.previewId,accept:true});
+  await accept(preview);
+  assert.ok((await current()).tasks.every(t=>t.due<=deadline));
+  assert.equal((await api(path+'/history',token)).length,1);
+  await accept(await api(path+'/undo-preview',token,{}));
+  assert.equal((await current()).deadline,g.deadline);
+});

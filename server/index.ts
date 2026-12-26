@@ -1,7 +1,7 @@
 // HTTP API（Node 原生 http，无额外依赖）。开发时由 Vite 代理 /api。
 
 import { duplicate, memoryCommand } from './ai/memory.ts';
-import { decide } from './ai/changes.ts';
+import { decide, stage, lastChange, describe } from './ai/changes.ts';
 import { rollPlans } from './ai/goal.ts';
 import { production, provider } from './env.ts';
 import { aiStatus, setAIConsent } from './ai-access.ts';
@@ -422,6 +422,9 @@ route('POST', '/api/goals/confirm', ({ body }) => {
   const title = str(body.title, 200).trim();
   if (!title) throw new HttpError(400, '请填写目标');
   if (!isDate(body.deadline) || body.deadline <= today()) throw new HttpError(400, '请选择一个未来的截止日期');
+  const previewId = str(body.id, 100);
+  const existing = previewId && db().goals.find(g => g.previewId === previewId);
+  if (existing) return existing;
   const goalId = uid('g_');
   const deadlineType = body.deadlineType === 'fixed' ? 'fixed' : 'flexible';
   const weeklyHours = Math.max(1, Math.min(40, Number(body.weeklyHours) || db().profile.weeklyHours || 6));
@@ -465,9 +468,11 @@ route('POST', '/api/goals/confirm', ({ body }) => {
       };
     })
     .sort((a, b) => a.due.localeCompare(b.due));
+  if (!tasks.length) throw new HttpError(400, "请至少保留一项任务，或重新生成计划");
   const f = (body.feasibility && typeof body.feasibility === 'object' ? body.feasibility : {}) as Record<string, unknown>;
   const goal = {
     id: goalId,
+    previewId,
     title,
     why: str(body.why, 500),
     horizon: (['short', 'mid', 'long'].includes(String(body.horizon)) ? body.horizon : 'mid') as 'short' | 'mid' | 'long',
@@ -521,8 +526,8 @@ route('DELETE', '/api/goals/:id', ({ params }) => {
   return { ok: true };
 });
 
-route('PATCH', '/api/goals/:id', ({ params, body }) => {
-  const g = goalOf(params.id);
+function editGoal(original: ReturnType<typeof goalOf>, body: Record<string, any>) {
+  const g = structuredClone(original);
   if (['active', 'paused', 'done'].includes(body.status)) g.status = body.status;
   if (body.deadlineType === 'fixed' || body.deadlineType === 'flexible') g.deadlineType = body.deadlineType;
   if (typeof body.title === 'string' && body.title.trim()) g.title = str(body.title, 200).trim();
@@ -536,27 +541,73 @@ route('PATCH', '/api/goals/:id', ({ params, body }) => {
     if (!Number.isFinite(h) || h < 1 || h > 40) throw new HttpError(400, '每周投入需在 1–40 小时之间');
     g.weeklyHours = h;
   }
+  return g;
+}
+
+function validateSchedule(g: ReturnType<typeof goalOf>) {
+  const beyond = g.tasks.filter(t => !t.rescheduled && t.status === 'todo' && t.due > g.deadline);
+  if (beyond.length && g.deadlineType === 'fixed')
+    throw new HttpError(409, '还有 ' + beyond.length + ' 项任务超过截止日，请先改期或选择重新生成预览');
+}
+
+route('PATCH', '/api/goals/:id', ({params,body}) => {
+  const original = goalOf(params.id);
+  const g = editGoal(original,body);
+  validateSchedule(g);
+  Object.assign(original,g);
   scan();
   save();
   return g;
 });
 
-route('POST', '/api/goals/:id/regenerate', async ({ params }) => {
-  const g = goalOf(params.id);
-  if (g.deadline <= today()) throw new HttpError(400, '目标截止日已过，请先调整截止日期再重新生成');
-  const next = await planGoal({ title: g.title, why: g.why, deadline: g.deadline, deadlineType: g.deadlineType, weeklyHours: g.weeklyHours }, db().profile);
-  const doneTasks = g.tasks.filter((t) => t.status === 'done');
-  const firstMs = next.milestones[0]?.id || '';
-  for (const dt of doneTasks) {
-    dt.goalId = g.id;
-    dt.milestoneId = next.milestones.find((m) => dt.due >= m.start && dt.due <= m.end)?.id || firstMs;
+async function regenerate(g: ReturnType<typeof goalOf>) {
+  if (g.deadline <= today()) throw new HttpError(400, '请先调整截止日期');
+  const next = await planGoal({title:g.title, why:g.why, deadline:g.deadline, deadlineType:g.deadlineType, weeklyHours:g.weeklyHours}, db().profile);
+  if (!next.tasks.length) throw new HttpError(409, '没有可执行任务，请调整时间');
+  const keep = g.tasks.filter(t => t.status !== 'todo' || t.manual || t.rescheduled);
+  for (const t of [...keep,...next.tasks]) {
+    t.goalId = g.id;
+    t.milestoneId = next.milestones.find(m => t.due >= m.start && t.due <= m.end)?.id || next.milestones[0]?.id || '';
   }
-  for (const nt of next.tasks) nt.goalId = g.id;
-  g.feasibility = next.feasibility;
-  g.keywords = next.keywords;
-  g.generationSource = next.generationSource;
-  g.milestones = next.milestones;
-  g.tasks = [...doneTasks, ...next.tasks].sort((a, b) => a.due.localeCompare(b.due));
+  Object.assign(g, {feasibility:next.feasibility, keywords:next.keywords, generationSource:next.generationSource,
+    milestones:next.milestones, plannedThrough:next.plannedThrough,
+    tasks:[...keep,...next.tasks].sort((a,b)=>a.due.localeCompare(b.due))});
+}
+
+route('POST', '/api/goals/:id/edit-preview', async ({params,body}) => {
+  const before = structuredClone(goalOf(params.id));
+  const after = editGoal(before,body);
+  if (body.regenerate) await regenerate(after);
+  validateSchedule(after);
+  const preview = stage({before:[before],after:[after]}, today());
+  if (!preview) throw new HttpError(400,'计划没有变化');
+  return preview;
+});
+
+route('GET','/api/goals/:id/history',({params})=>{
+  goalOf(params.id);
+  const rows = sql().prepare('SELECT payload FROM plan_changes WHERE space_id=? AND applied IS NOT NULL ORDER BY rowid DESC LIMIT 10').all(spaceId());
+  return rows.flatMap(row=>{
+    const {before,after} = JSON.parse(String(row.payload));
+    const i = before.findIndex((g:{id:string})=>g.id===params.id);
+    return i < 0 ? [] : [describe(before[i],after[i])];
+  });
+});
+
+route('POST','/api/goals/:id/undo-preview',({params})=>{
+  const change = lastChange(params.id);
+  const preview = change && stage(change,today());
+  if (!preview) throw new HttpError(409,'暂无可撤销的调整');
+  return preview;
+});
+
+route('POST', '/api/goals/:id/regenerate', async ({ params }) => {
+  const before = structuredClone(goalOf(params.id));
+  const g = structuredClone(before);
+  await regenerate(g);
+  validateSchedule(g);
+  const preview = stage({before:[before],after:[g]},today());
+  if (preview) decide(preview.previewId,true);
   scan();
   save();
   return g;
@@ -612,7 +663,7 @@ route('POST', '/api/goals/:id/tasks', ({ params, body }) => {
     throw new HttpError(400, `固定截止日目标的任务不能排在截止日（${g.deadline}）之后`);
   }
   const m = g.milestones.find((x) => due >= x.start && due <= x.end) || g.milestones[g.milestones.length - 1];
-  g.tasks.push({ id: uid('t_'), goalId: g.id, milestoneId: m?.id || '', title, due, estimateHours: Number(body.estimateHours) || 1, status: 'todo' });
+  g.tasks.push({ manual:true, id: uid('t_'), goalId: g.id, milestoneId: m?.id || '', title, due, estimateHours: Number(body.estimateHours) || 1, status: 'todo' });
   g.tasks.sort((a, b) => a.due.localeCompare(b.due));
   scan();
   save();

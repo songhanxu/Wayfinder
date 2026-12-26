@@ -52,12 +52,16 @@ struct Profile: Codable {
     var permissions: Permissions
 
     enum CodingKeys: String, CodingKey {
+        case availableDays, timeWindow, awayUntil
         case name, age, occupation, education, yearsExp, skills, weeklyHours, annualIncome, assets, monthlyExpense, riskPreference, priorities, permissions
     }
 
     /// 财务字段留空时显式发送 null，后端据此清除；默认的 Codable 会直接省略
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(availableDays, forKey: .availableDays)
+        try c.encodeIfPresent(timeWindow, forKey: .timeWindow)
+        try c.encodeIfPresent(awayUntil, forKey: .awayUntil)
         try c.encode(name, forKey: .name)
         try c.encode(age, forKey: .age)
         try c.encode(occupation, forKey: .occupation)

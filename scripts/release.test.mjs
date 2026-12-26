@@ -942,3 +942,28 @@ test('goal conversations never overwrite general review drafts',async t=>{
   assert.deepEqual(await open(scope),[]);
   assert.equal((await open())[0].content,'日常记录');
 });
+
+test('mini today shows overdue before future work and filters off-day habits',()=>{
+  const goal=(id,due)=>({id,status:'active',title:id,deadline:'2027-01-20',
+    tasks:[{id:'t'+id,goalId:id,title:'任务',status:'todo',estimateHours:2,due}]});
+  const state={goals:[goal('future','2027-01-12'),goal('late','2026-12-24')],
+    profile:{},insights:[],journals:[],habits:[{id:'h',title:'习惯',weekdays:[7],logs:[]}]};
+  let page;
+  const getApp=()=>({globalData:{today:'2026-12-28',state,llm:{}}});
+  function load(path) {
+    const module={exports:{}};
+    vm.runInNewContext(readFileSync(path,'utf8'),{module,getApp,Page:x=>page=x,
+      require:name=>load('miniprogram/utils/'+name.split('/').pop()+'.js')});
+    return module.exports;
+  }
+  load('miniprogram/pages/today/today.js');
+  page.setData=x=>Object.assign(page.data,x);
+  page.render();
+  assert.equal(page.data.vm.focus.id,'late');
+  assert.ok(page.data.vm.canSplit);
+  assert.equal(page.data.vm.habits.length,0);
+  state.goals.pop();
+  page.render();
+  assert.equal(page.data.vm.focus.id,'future');
+  assert.equal(page.data.vm.next.due,'2027-01-12');
+});

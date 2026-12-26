@@ -29,6 +29,7 @@
           <view class="foot one-line">{{vm.next.meta}}</view>
         </view>
       </view>
+      <button wx:if="{{vm.canSplit}}" bindtap="split" class="text-btn">先做 15 分钟</button>
       <view class="row sub" wx:if="{{vm.allDone}}">这周的安排都完成了，可以休息一下。</view>
       <template is="task" wx:for="{{vm.rest}}" wx:key="id" data="{{t: item, showGoal: vm.multi}}" />
     </view>

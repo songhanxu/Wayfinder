@@ -55,21 +55,23 @@ Page({
     const { state: s, today, llm, demo } = app.globalData;
     if (!s) return;
     const active = s.goals.filter((g) => g.status === 'active');
-    const focus = active.find((g) => g.horizon !== 'long' && g.tasks.length) || active[0];
+    const fallback = active.find((g) => g.horizon !== 'long' && g.tasks.length) || active[0];
     const ws = D.weekStart(today);
     const we = D.addDays(ws, 6);
-    const tasks = [];
+    const all = [];
     active.forEach((g) => g.tasks.forEach((t) => {
-      if (!t.rescheduled && t.due >= ws && t.due <= we) tasks.push(T.taskVM(t, g.title, today));
+      if (!t.rescheduled) all.push(T.taskVM(t, g.title, today));
     }));
-    tasks.sort((a, b) => a.due.localeCompare(b.due));
-    const open = tasks.filter((t) => t.status === 'todo');
+    all.sort((a, b) => a.due.localeCompare(b.due));
+    const tasks = all.filter(t=>t.due>=ws && t.due<=we);
+    const open = all.filter((t) => t.status === 'todo');
     const next = open.find((t) => t.due <= today) || open[0] || null;
-    const multi = new Set(tasks.map((t) => t.goalId)).size > 1;
+    const focus = active.find(g=>next && g.id===next.goalId) || fallback;
+    const multi = active.length > 1;
     const left = focus ? D.diff(focus.deadline, today) : 0;
 
     const days7 = Array.from({ length: 7 }, (_, i) => D.addDays(today, i - 6));
-    const habits = s.habits.map((h) => {
+    const habits = s.habits.filter(h=>!h.weekdays || h.weekdays.includes(D.diff(today,ws)+1)).map((h) => {
       const log = h.logs.find((l) => l.date === today);
       return {
         id: h.id, title: h.title, cue: h.cue,
@@ -97,9 +99,10 @@ Page({
           head: left > 0 ? `距离${focus.deadlineType === 'fixed' ? '考试' : '截止'}还有 ${left} 天` : left === 0 ? '就是今天' : '已经过了截止日',
         } : null,
         weekText: tasks.length ? `完成 ${tasks.filter((t) => t.status === 'done').length}/${tasks.length} 项` : '本周没有安排',
-        allDone: !next && tasks.length > 0,
-        next: next && { ...next, tip: next.due <= today ? '今天先做这一件' : `下一件 · ${D.weekday(next.due)}`, meta: `${next.estimateHours} 小时${multi ? ` · ${next.goalTitle}` : ''}` },
-        rest: tasks.filter((t) => !next || t.id !== next.id),
+        allDone: !next && tasks.length > 0 && tasks.every(t=>t.status==='done'),
+        canSplit: !!(next && next.estimateHours >= 0.5 && (focus.deadlineType!=='fixed' || focus.deadline>=today)),
+        next: next && { ...next, tip: next.due <= today ? '今天先做这一件' : `下一件 · ${D.label(next.due)}`, meta: `${next.estimateHours} 小时${multi ? ` · ${next.goalTitle}` : ''}` },
+        rest: all.filter(t=>(!next || t.id!==next.id) && t.due<=we && (t.due>=ws || t.status==='todo')),
         multi,
         showPrompt: s.goals.length > 0 && !s.journals.some((j) => j.date === today),
         insights,
@@ -118,6 +121,11 @@ Page({
   },
 
   /** 三态：未记录 → 做到了 → 没做到 → 未记录 */
+  split() {
+    const t = this.data.vm.next;
+    this.run(()=>app.act('/goals/'+t.goalId+'/tasks/'+t.id+'/split',{body:{hours:t.estimateHours}}));
+  },
+
   toggleHabit(e) {
     const { id, state } = e.currentTarget.dataset;
     const done = state === 'none' ? true : state === 'done' ? false : null;

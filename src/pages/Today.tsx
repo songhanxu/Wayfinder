@@ -88,18 +88,20 @@ export default function Today({ nav }: { nav: Nav }) {
 }
 
 /** 首页只看这一周：做得到什么、今天先做哪一件。整体进度和偏差放在目标详情里 */
-function WeekCard({ goals, focus, nav }: { goals: Goal[]; focus?: Goal; nav: Nav }) {
+function WeekCard({ goals, focus: fallback, nav }: { goals: Goal[]; focus?: Goal; nav: Nav }) {
   const { today, act } = useStore();
   const ws = weekStart(today);
   const we = addDays(ws, 6);
-  const tasks: WeekTask[] = goals
-    .flatMap((g) => g.tasks.filter((t) => !t.rescheduled && t.due >= ws && t.due <= we).map((t) => ({ ...t, goalTitle: g.title })))
+  const all: WeekTask[] = goals
+    .flatMap((g) => g.tasks.filter((t) => !t.rescheduled).map((t) => ({ ...t, goalTitle: g.title })))
     .sort((a, b) => a.due.localeCompare(b.due));
+  const tasks = all.filter(t => t.due >= ws && t.due <= we);
   const done = tasks.filter((t) => t.status === 'done').length;
-  const open = tasks.filter((t) => t.status === 'todo');
+  const open = all.filter((t) => t.status === 'todo');
   const next = open.find((t) => t.due <= today) || open[0];
-  const rest = tasks.filter((t) => t !== next);
-  const multi = new Set(tasks.map((t) => t.goalId)).size > 1;
+  const focus = goals.find(g => g.id === next?.goalId) ?? fallback;
+  const rest = all.filter(t => t !== next && t.due <= we && (t.due >= ws || t.status === 'todo'));
+  const multi = goals.length > 1;
   const daysLeft = focus ? diffDays(focus.deadline, today) : 0;
 
   const setTask = (t: Task, status: Task['status']) => act(`/goals/${t.goalId}/tasks/${t.id}`, { method: 'PATCH', body: { status } });
@@ -127,22 +129,24 @@ function WeekCard({ goals, focus, nav }: { goals: Goal[]; focus?: Goal; nav: Nav
         <div className="task" style={{ borderBottom: 0, paddingBottom: 4 }}>
           <button className="check" aria-label={`完成：${next.title}`} onClick={() => setTask(next, 'done')} />
           <div className="grow">
-            <div className="faint">{next.due <= today ? "今天先做这一件" : `下一件 · ${weekday(next.due)}`}</div>
+            <div className="faint">{next.due <= today ? "今天先做这一件" : `下一件 · ${label(next.due)}`}</div>
             <div className="t-title" style={{ fontSize: 17, fontWeight: 600 }}>{next.title}</div>
             <div className="t-meta">
               <span>{next.estimateHours} 小时</span>
               <span>{next.due < today ? `原定${relative(next.due, today)}` : relative(next.due, today)}</span>
               {multi && <span>{next.goalTitle}</span>}
             </div>
+            {next.estimateHours >= 0.5 && (focus?.deadlineType !== 'fixed' || focus.deadline >= today) &&
+              <AsyncButton className="btn small ghost" onClick={()=>act('/goals/'+next.goalId+'/tasks/'+next.id+'/split',{body:{hours:next.estimateHours}})}>先做 15 分钟</AsyncButton>}
           </div>
         </div>
       ) : tasks.length ? (
-        <p className="muted" style={{ margin: '10px 0 0' }}>这周的安排都完成了，可以休息一下。</p>
+        <p className="muted" style={{ margin: '10px 0 0' }}>{tasks.some(t=>t.status==='skipped') ? '本周有跳过的行动，请核对是否要调整。' : '本周任务已完成，可以休息一下。'}</p>
       ) : null}
 
       {rest.length > 0 && (
         <details style={{ marginTop: 6 }}>
-          <summary className="faint" style={{ cursor: 'pointer' }}>本周其他 {rest.length} 项</summary>
+          <summary className="faint" style={{ cursor: 'pointer' }}>其他安排和积压 · {rest.length} 项</summary>
           {rest.map((t) => (
             <div key={t.id} className={`task ${t.status === 'done' ? 'is-done' : ''}`}>
               <button className={`check ${t.status}`} aria-label={t.status === 'done' ? '标记为未完成' : '标记为完成'} onClick={() => setTask(t, t.status === 'done' ? 'todo' : 'done')}>
@@ -151,7 +155,7 @@ function WeekCard({ goals, focus, nav }: { goals: Goal[]; focus?: Goal; nav: Nav
               <div className="grow">
                 <div className="t-title">{t.title}</div>
                 <div className="t-meta">
-                  <span>{weekday(t.due)}</span>
+                  <span>{relative(t.due, today)}</span>
                   <span>{t.estimateHours} 小时</span>
                   {t.evidence && <span style={{ color: 'var(--sky)' }}>由日记自动识别</span>}
                   {multi && <span>{t.goalTitle}</span>}
@@ -179,6 +183,8 @@ function nextHabitState(h: Habit, today: string): boolean | null {
 
 function HabitStrip({ nav }: { nav: Nav }) {
   const { state, today, act } = useStore();
+  const habits = state!.habits.filter(h=>!h.weekdays || h.weekdays.includes(diffDays(today,weekStart(today))+1));
+  if (!habits.length) return null;
   return (
     <>
       <h2 className="section">
@@ -186,7 +192,7 @@ function HabitStrip({ nav }: { nav: Nav }) {
         <small>点一下做到，再点一下没做到</small>
       </h2>
       <div className="card" style={{ padding: '4px 16px' }}>
-        {state!.habits.map((h) => {
+        {habits.map((h) => {
           const log = h.logs.find((l) => l.date === today);
           const last7 = Array.from({ length: 7 }, (_, i) => h.logs.find((l) => l.date === addDays(today, i - 6)));
           const status = !log ? '未记录' : log.done ? '做到了' : '没做到';

@@ -412,6 +412,7 @@ private struct AccountSecurityView: View {
     @EnvironmentObject var store: Store
     @State private var loggingIn = false
     @State private var changingPassword = false
+    @State private var bindingKind: BindIdentitySheet.Kind?
     @State private var confirm: Confirm?
     @State private var actionError: String?
     @State private var actionNotice: String?
@@ -420,7 +421,7 @@ private struct AccountSecurityView: View {
     enum Confirm: Identifiable { case reset, logout, deleteAccount; var id: Self { self } }
 
     private var hasPasswordIdentity: Bool {
-        store.account?.identities.contains(where: { $0.provider == "password" }) == true
+        store.account?.hasPassword == true || store.account?.identities.contains(where: { $0.provider == "password" }) == true
     }
 
     var body: some View {
@@ -442,18 +443,27 @@ private struct AccountSecurityView: View {
 
             Section("登录状态") {
                 if store.loggedIn {
+                    if let email = store.account?.email {
+                        LabeledContent(L("邮箱", "Email"), value: email)
+                    } else if store.account?.emailAvailable != false {
+                        Button(L("绑定邮箱", "Bind Email")) { bindingKind = .email }
+                    }
                     if let phone = store.account?.phone {
-                        LabeledContent("手机号", value: phone)
-                    } else if let identity = store.account?.identities.first {
-                        LabeledContent("账号", value: identity.identifier)
-                    } else {
-                        LabeledContent("账号", value: "已登录")
+                        LabeledContent(L("手机号", "Phone"), value: phone)
+                    } else if store.account?.smsAvailable != false {
+                        Button(L("绑定手机号", "Bind Phone")) { bindingKind = .phone }
+                    }
+                    if store.account?.appleBound == true {
+                        LabeledContent("Apple ID", value: L("已关联", "Connected"))
+                    }
+                    if let username = store.account?.username {
+                        LabeledContent(L("用户名", "Username"), value: username)
                     }
                     if store.account?.role == "admin" {
                         LabeledContent("角色", value: "管理员")
                     }
                     if hasPasswordIdentity {
-                        if store.account?.role == "user" {
+                        if store.account?.role == "user" && store.account?.username != nil {
                             NavigationLink("生成一次性恢复码") { RecoveryView(issuing: true) }
                         }
                         Button("修改密码") { changingPassword = true }
@@ -512,6 +522,12 @@ private struct AccountSecurityView: View {
         .navigationTitle("账号与安全")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $loggingIn) { PhoneLoginView() }
+        .sheet(item: $bindingKind) { kind in
+            BindIdentitySheet(kind: kind) {
+                actionNotice = kind == .email ? L("邮箱绑定成功。", "Email bound successfully.") : L("手机号绑定成功。", "Phone number bound successfully.")
+                actionError = nil
+            }
+        }
         .sheet(isPresented: $changingPassword) {
             ChangePasswordSheet {
                 actionNotice = "密码已更新，其他设备需重新登录。"
@@ -615,6 +631,124 @@ private struct ChangePasswordSheet: View {
                         .disabled(!canSubmit)
                 }
             }
+        }
+    }
+}
+
+private struct BindIdentitySheet: View {
+    enum Kind: String, Identifiable {
+        case email, phone
+        var id: String { rawValue }
+    }
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let kind: Kind
+    var onSuccess: () -> Void
+
+    @State private var target = ""
+    @State private var code = ""
+    @State private var password = ""
+    @State private var cooldown = 0
+    @State private var busy = false
+    @State private var error: String?
+    @State private var notice: String?
+
+    private var needsPassword: Bool { store.account?.hasPassword != true }
+    private var validTarget: Bool {
+        let s = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kind == .phone { return s.filter(\.isNumber).count == 11 && s.hasPrefix("1") }
+        return s.contains("@") && s.contains(".") && !s.contains(" ")
+    }
+    private var canSubmit: Bool {
+        validTarget && code.count == 6 && (password.isEmpty || password.trimmingCharacters(in: .whitespaces).count >= 8)
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    if kind == .phone {
+                        HStack {
+                            Text("+86").foregroundStyle(.secondary)
+                            TextField(L("11 位中国大陆手机号", "11-digit phone number"), text: $target)
+                                .keyboardType(.numberPad)
+                                .onChange(of: target) { _, v in target = String(v.filter(\.isNumber).prefix(11)) }
+                        }
+                    } else {
+                        TextField(L("邮箱地址", "Email address"), text: $target)
+                            .keyboardType(.emailAddress).textContentType(.emailAddress)
+                            .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    }
+                    HStack {
+                        TextField(L("6 位验证码", "6-digit code"), text: $code)
+                            .keyboardType(.numberPad)
+                            .onChange(of: code) { _, v in code = String(v.filter(\.isNumber).prefix(6)) }
+                        Button(cooldown > 0 ? L("\(cooldown) 秒后重发", "Resend (\(cooldown)s)") : L("获取验证码", "Send Code")) {
+                            Task { await sendCode() }
+                        }
+                        .buttonStyle(.borderless)
+                        .disabled(!validTarget || cooldown > 0 || busy)
+                    }
+                    if needsPassword {
+                        SecureField(L("顺便设置密码（可选，8–128 位）", "Set password (optional, 8–128 chars)"), text: $password)
+                            .textContentType(.newPassword)
+                    }
+                } footer: {
+                    if let notice { Text(notice).foregroundStyle(Color.wechatInk) }
+                    if let error { Text(error).foregroundStyle(Color.alertRed) }
+                    Text(kind == .email
+                         ? L("绑定后可使用邮箱验证码登录或找回密码。", "Once bound, you can sign in or reset your password with this email.")
+                         : L("绑定后可使用短信验证码登录或找回密码。", "Once bound, you can sign in or reset your password with this phone number."))
+                }
+            }
+            .navigationTitle(kind == .email ? L("绑定邮箱", "Bind Email") : L("绑定手机号", "Bind Phone"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L("取消", "Cancel")) { dismiss() }.disabled(busy) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(L("确认绑定", "Bind")) { Task { await submit() } }
+                        .bold()
+                        .disabled(!canSubmit || busy)
+                }
+            }
+            .task(id: cooldown) {
+                guard cooldown > 0 else { return }
+                do { try await Task.sleep(for: .seconds(1)); cooldown -= 1 } catch {}
+            }
+        }
+    }
+
+    private func sendCode() async {
+        guard !busy, validTarget else { return }
+        busy = true; error = nil; notice = nil
+        defer { busy = false }
+        do {
+            let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+            let res: SmsSendResult = kind == .email
+                ? try await store.api.request("/auth/email/send", body: ["email": trimmed, "purpose": "bind"])
+                : try await store.api.request("/auth/sms/send", body: ["phone": trimmed, "purpose": "bind"])
+            cooldown = res.cooldown ?? 60
+            if let dev = res.devCode, !dev.isEmpty { code = dev }
+            notice = L("验证码已发送，请查收。", "Verification code sent.")
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func submit() async {
+        guard !busy, canSubmit else { return }
+        busy = true; error = nil; notice = nil
+        defer { busy = false }
+        do {
+            let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+            var body: [String: String] = kind == .email ? ["email": trimmed, "code": code] : ["phone": trimmed, "code": code]
+            if !password.isEmpty { body["password"] = password }
+            let _: Ignored = try await store.api.request(kind == .email ? "/account/bind/email" : "/account/bind/phone", body: body)
+            await store.refresh()
+            onSuccess()
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
         }
     }
 }

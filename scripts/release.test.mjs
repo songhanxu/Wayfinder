@@ -1000,3 +1000,87 @@ test('mini today shows overdue before future work and filters off-day habits',()
   assert.equal(page.data.vm.focus.id,'future');
   assert.equal(page.data.vm.next.due,'2027-01-12');
 });
+
+test('email register preserves guest data, supports password/code login, password reset and phone binding', async t => {
+  const {api,guest} = await start(t,{NODE_ENV:'development'});
+  const g = await guest();
+  await api('profile',g.token,{name:'Alice',weeklyHours:6},'PUT');
+
+  // 1. Send email code & register with password (upgrades guest)
+  const sent = await api('auth/email/send',g.token,{email:'Alice@Example.com',purpose:'login'});
+  assert.match(sent.devCode,/^\d{6}$/);
+  const reg = await api('auth/email/register',g.token,{email:'alice@example.com',code:sent.devCode,password:'Secret1234'});
+  assert.equal(reg.claimed,true);
+  assert.equal((await api('state',reg.token)).state.profile.name,'Alice');
+  // Duplicate registration rejected
+  const sentDup = await api('auth/email/send',reg.token,{email:'alice@example.com',purpose:'login'},'POST',429);
+  assert.ok(sentDup.error);
+
+  // 2. Password login with email identifier
+  const pwLogin = await api('auth/password/login',null,{identifier:'ALICE@example.com',password:'Secret1234'});
+  assert.equal(pwLogin.userId,reg.userId);
+  const acc = await api('account',pwLogin.token);
+  assert.equal(acc.hasPassword,true);
+  assert.equal(acc.identities[0].provider,'email');
+
+  // 3. Reset password via email code (works unauthenticated) & revokes old sessions
+  const resetSend = await api('auth/email/send',null,{email:'alice@example.com',purpose:'reset_password'});
+  assert.match(resetSend.devCode,/^\d{6}$/);
+  await api('auth/password/reset',null,{target:'alice@example.com',code:resetSend.devCode,password:'NewPass5678'});
+  await api('state',pwLogin.token,null,'GET',401);
+  const relogin = await api('auth/password/login',null,{identifier:'alice@example.com',password:'NewPass5678'});
+  assert.ok(relogin.token);
+
+  // 4. Bind phone to logged-in email account
+  const bindSend = await api('auth/sms/send',relogin.token,{phone:'13900139000',purpose:'bind'});
+  assert.match(bindSend.devCode,/^\d{6}$/);
+  await api('account/bind/phone',relogin.token,{phone:'13900139000',code:bindSend.devCode});
+  const acc2 = await api('account',relogin.token);
+  assert.ok(acc2.identities.some(i=>i.provider==='phone'));
+  assert.ok(acc2.identities.some(i=>i.provider==='email'));
+});
+
+test('phone register with password and SMS password reset work end-to-end', async t => {
+  const {api,guest} = await start(t,{NODE_ENV:'development'});
+  const g = await guest();
+  const sent = await api('auth/sms/send',g.token,{phone:'13812345678',purpose:'login'});
+  assert.match(sent.devCode,/^\d{6}$/);
+  const reg = await api('auth/sms/register',g.token,{phone:'13812345678',code:sent.devCode,password:'PhonePass99'});
+  assert.equal(reg.claimed,true);
+  const pwLogin = await api('auth/password/login',null,{identifier:'13812345678',password:'PhonePass99'});
+  assert.equal(pwLogin.userId,reg.userId);
+  const resetSend = await api('auth/sms/send',null,{phone:'13812345678',purpose:'reset_password'});
+  await api('auth/password/reset',null,{target:'13812345678',code:resetSend.devCode,password:'PhonePass100'});
+  await api('auth/password/login',null,{identifier:'13812345678',password:'PhonePass99'},'POST',401);
+  assert.ok((await api('auth/password/login',null,{identifier:'13812345678',password:'PhonePass100'})).token);
+});
+
+test('Sign in with Apple verifies RS256 JWT, upgrades guest preserving data, and rejects tampered tokens', async t => {
+  const {generateKeyPairSync,sign} = await import('node:crypto');
+  const {publicKey,privateKey} = generateKeyPairSync('rsa',{modulusLength:2048});
+  const pubPem = publicKey.export({type:'spki',format:'pem'}).toString();
+  const {api,guest} = await start(t,{APPLE_TEST_PUBLIC_KEY:pubPem,APPLE_CLIENT_ID:'space.lushu.app'});
+  const makeJwt = (payload, overrideSig) => {
+    const h = Buffer.from(JSON.stringify({alg:'RS256',kid:'test'})).toString('base64url');
+    const p = Buffer.from(JSON.stringify(payload)).toString('base64url');
+    const sig = overrideSig ?? sign('RSA-SHA256',Buffer.from(`${h}.${p}`),privateKey).toString('base64url');
+    return `${h}.${p}.${sig}`;
+  };
+  const g = await guest();
+  await api('profile',g.token,{name:'GuestBeforeApple',weeklyHours:5},'PUT');
+  const claims = {iss:'https://appleid.apple.com',aud:'space.lushu.app',exp:Math.floor(Date.now()/1000)+300,sub:'apple_sub_001',email:'appleuser@privaterelay.appleid.com',email_verified:true};
+  // Tampered signature rejected
+  await api('auth/apple',g.token,{identityToken:makeJwt(claims,'bad_sig')},'POST',401);
+  // Valid token upgrades guest and binds Apple + verified email
+  const r1 = await api('auth/apple',g.token,{identityToken:makeJwt(claims),fullName:'Apple User'});
+  assert.equal(r1.claimed,true);
+  assert.equal((await api('state',r1.token)).state.profile.name,'GuestBeforeApple');
+  const acc = await api('account',r1.token);
+  assert.ok(acc.identities.some(i=>i.provider==='apple' && i.identifier==='Apple ID'));
+  assert.ok(acc.identities.some(i=>i.provider==='email'));
+  // Second sign-in returns the same user
+  const g2 = await guest();
+  const r2 = await api('auth/apple',g2.token,{identityToken:makeJwt(claims)});
+  assert.equal(r2.userId,r1.userId);
+  assert.equal(r2.created,false);
+});

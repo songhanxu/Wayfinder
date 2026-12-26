@@ -219,15 +219,38 @@ export function setPassword(userId: string, provider: Provider, identifier: stri
   sql().prepare('UPDATE user_identities SET secret_hash = ? WHERE user_id = ? AND provider = ? AND identifier = ?').run(hashPassword(password), userId, provider, normalizeIdentifier(provider, identifier));
 }
 
+export function hasPassword(userId: string): boolean {
+  const row = sql()
+    .prepare('SELECT 1 AS ok FROM user_identities WHERE user_id = ? AND secret_hash IS NOT NULL LIMIT 1')
+    .get(userId) as { ok: number } | undefined;
+  return Boolean(row);
+}
+
 /** 校验旧密码并修改当前账户的密码登录凭据；返回是否成功 */
 export function changePassword(userId: string, currentPassword: string, newPassword: string): boolean {
-  const row = sql()
-    .prepare("SELECT identifier, secret_hash FROM user_identities WHERE user_id = ? AND provider = 'password'")
-    .get(userId) as { identifier: string; secret_hash: string | null } | undefined;
-  if (!row || !verifyPassword(currentPassword, row.secret_hash)) return false;
-  setPassword(userId, 'password', row.identifier, newPassword);
+  const rows = sql()
+    .prepare('SELECT id, provider, identifier, secret_hash FROM user_identities WHERE user_id = ? AND secret_hash IS NOT NULL')
+    .all(userId) as { id: string; provider: Provider; identifier: string; secret_hash: string | null }[];
+  if (!rows.length || !rows.some((r) => verifyPassword(currentPassword, r.secret_hash))) return false;
+  const hashed = hashPassword(newPassword);
+  sql().prepare('UPDATE user_identities SET secret_hash = ? WHERE user_id = ? AND secret_hash IS NOT NULL').run(hashed, userId);
   sql().prepare('DELETE FROM recovery_codes WHERE user_id=?').run(userId);
   return true;
+}
+
+/** 通过已验证的邮箱或手机号重置密码，并吊销该账号全部设备会话 */
+export function resetPasswordByIdentity(provider: 'email' | 'phone', identifier: string, newPassword: string): boolean {
+  const normalized = normalizeIdentifier(provider, identifier);
+  return tx(sql(), () => {
+    const user = findUserByIdentity(provider, normalized);
+    if (!user || user.status !== 'active') return false;
+    const hashed = hashPassword(newPassword);
+    sql().prepare('UPDATE user_identities SET secret_hash = ? WHERE user_id = ? AND provider = ? AND identifier = ?').run(hashed, user.id, provider, normalized);
+    sql().prepare('UPDATE user_identities SET secret_hash = ? WHERE user_id = ? AND secret_hash IS NOT NULL').run(hashed, user.id);
+    sql().prepare('DELETE FROM recovery_codes WHERE user_id=?').run(user.id);
+    revokeAllSessions(user.id);
+    return true;
+  });
 }
 
 export function setUserRole(userId: string, role: UserRole) {

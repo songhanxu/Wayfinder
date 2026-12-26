@@ -485,6 +485,9 @@ struct AccountInfo: Codable {
     var role: String?
     var anonymous: Bool?
     var smsAvailable: Bool?
+    var emailAvailable: Bool?
+    var appleAvailable: Bool?
+    var hasPassword: Bool?
     var passwordRegistration: Bool?
     var aiDecided: Bool?
     var aiAvailable: Bool?
@@ -499,9 +502,13 @@ struct AccountInfo: Codable {
     var privacyAccepted: Bool?
     var authRequired: Bool
     var smsDevMode: Bool?
+    var emailDevMode: Bool?
     var identities: [Identity]
 
     var phone: String? { identities.first { $0.provider == "phone" }?.identifier }
+    var email: String? { identities.first { $0.provider == "email" }?.identifier }
+    var username: String? { identities.first { $0.provider == "password" }?.identifier }
+    var appleBound: Bool { identities.contains { $0.provider == "apple" } }
 }
 
 struct SmsSendResult: Codable {

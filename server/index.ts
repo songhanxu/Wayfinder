@@ -4,7 +4,7 @@ import { duplicate, memoryCommand } from './ai/memory.ts';
 import { decide, stage, lastChange, describe } from './ai/changes.ts';
 import { rollPlans } from './ai/goal.ts';
 import { production, provider } from './env.ts';
-import { isEnglish, localizeError, withLocale } from './i18n.ts';
+import { currentLocale, isEnglish, localizeError, withLocale } from './i18n.ts';
 import { aiStatus, setAIConsent } from './ai-access.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFileSync, existsSync, statSync } from 'node:fs';
@@ -12,8 +12,10 @@ import { resolve, extname, join } from 'node:path';
 import type { ChatMessage, Habit, JournalEntry, MemoryItem, Profile, SimInput } from '../src/lib/types.ts';
 import { addDays, diffDays, today, weekStart } from '../src/lib/date.ts';
 import { spaceId, REVIEW_HISTORY_LIMIT, clearChatDraft, currentUserId, db, emptyState, enterDemo, exitDemo, getChatDraft, isDemo, now, replace, save, saveChatDraft, uid, withUser } from './db.ts';
-import { issueRecoveryCode, recoverAccount, PRIVACY_VERSION, acceptPrivacy, addIdentity, bootstrapPasswordAccount, changePassword, createSession, createUser, defaultUserId, deleteUser, findOrCreateByIdentity, findUserByDevice, findUserByIdentity, getUser, issueCode, loginWithPassword, makeRegistered, normalizeIdentifier, listActiveUserIds, listIdentities, purgeExpired, resolveSession, revokeAllSessions, revokeSession, verifyCode } from './store/accounts.ts';
+import { type CodePurpose, hasPassword, issueRecoveryCode, recoverAccount, resetPasswordByIdentity, PRIVACY_VERSION, acceptPrivacy, addIdentity, bootstrapPasswordAccount, changePassword, createSession, createUser, defaultUserId, deleteUser, findOrCreateByIdentity, findUserByDevice, findUserByIdentity, getUser, issueCode, loginWithPassword, makeRegistered, normalizeIdentifier, listActiveUserIds, listIdentities, purgeExpired, resolveSession, revokeAllSessions, revokeSession, verifyCode } from './store/accounts.ts';
 import { sendLoginCode, smsConfigured } from './sms.ts';
+import { isEmailConfigured, sendEmailCode } from './email.ts';
+import { verifyAppleIdentityToken } from './apple.ts';
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { DB_FILE, sql, tx } from './store/sqlite.ts';
 import { llmInfo } from './llm.ts';
@@ -114,12 +116,22 @@ route('GET', '/api/account', ({ auth }) => {
   privacyAccepted: u.privacyAcceptedAt != null,
   authRequired: AUTH_REQUIRED,
   smsAvailable: smsConfigured || !production,
+  emailAvailable: isEmailConfigured() || !production,
+  appleAvailable: true,
+  hasPassword: hasPassword(u.id),
   passwordRegistration: true,
   smsDevMode: !production && !smsConfigured,
+  emailDevMode: !production && !isEmailConfigured(),
   identities: listIdentities(currentUserId()).map((i) => ({
     provider: i.provider,
-    // 手机号、邮箱只露出前后几位
-    identifier: i.provider === 'phone' ? i.identifier.replace(/^(\+\d{2}\d{3})\d+(\d{4})$/, '$1****$2') : i.provider === 'email' ? i.identifier.replace(/^(.).*(@.*)$/, '$1***$2') : i.identifier,
+    // 手机号、邮箱只露出前后几位；Apple 不暴露原始 sub
+    identifier: i.provider === 'phone'
+      ? i.identifier.replace(/^(\+\d{2}\d{3})\d+(\d{4})$/, '$1****$2')
+      : i.provider === 'email'
+        ? i.identifier.replace(/^(.).*(@.*)$/, '$1***$2')
+        : i.provider === 'apple'
+          ? 'Apple ID'
+          : i.identifier,
     verified: Boolean(i.verifiedAt),
   })),
   };
@@ -207,8 +219,25 @@ function rateLimit(key: string, max: number, windowMs: number) {
 
 function phoneOf(raw: unknown): string {
   const digits = String(raw || '').replace(/[\s-]/g, '').replace(/^\+?86/, '');
-  if (!/^1[3-9]\d{9}$/.test(digits)) throw new HttpError(400, '请输入正确的 11 位手机号');
+  if (!/^1[3-9]\d{9}$/.test(digits)) throw new HttpError(400, '请输入正确的 11 位中国大陆手机号');
   return normalizeIdentifier('phone', digits);
+}
+
+function emailOf(raw: unknown): string {
+  const s = String(raw || '').trim().toLowerCase();
+  if (s.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s)) throw new HttpError(400, '请输入正确的邮箱地址');
+  return normalizeIdentifier('email', s);
+}
+
+function purposeOf(raw: unknown): CodePurpose {
+  if (raw === 'bind' || raw === 'reset_password') return raw;
+  return 'login';
+}
+
+function validPasswordOf(raw: unknown): string {
+  const password = typeof raw === 'string' ? raw : '';
+  if (password.trim().length < 8 || password.length > 128) throw new HttpError(400, '密码需为 8–128 位，首尾空格不计入最低长度');
+  return password;
 }
 
 /**
@@ -249,12 +278,23 @@ const isReviewPhone = (phone: string) => Boolean(reviewPhone) && phone === revie
 
 route('POST', '/api/auth/sms/send', async ({ body, auth }) => {
   const phone = phoneOf(body.phone);
+  const purpose = purposeOf(body.purpose);
   rateLimit('ip:' + auth.ip, 10, 3600_000);
   rateLimit('phone:' + phone, 10, 86400_000);
+  if (purpose === 'bind') {
+    const u = auth.token ? getUser(auth.userId) : null;
+    if (!u || u.anonymous) throw new HttpError(403, '请先登录正式账号再绑定');
+    const owner = findUserByIdentity('phone', phone);
+    if (owner && owner.id !== u.id) throw new HttpError(409, '这个账号已经被绑定了');
+  }
+  if (purpose === 'reset_password') {
+    const owner = findUserByIdentity('phone', phone);
+    if (!owner) return { ok: true, cooldown: 60 };
+  }
   // 审核用的号码不发短信，直接用固定的验证码
-  if (isReviewPhone(phone) && reviewCode) return { ok: true, cooldown: 60 };
+  if (purpose === 'login' && isReviewPhone(phone) && reviewCode) return { ok: true, cooldown: 60 };
   if (production && !smsConfigured) throw new HttpError(503, '短信服务尚未开通');
-  const code = issueCode(phone, 'login');
+  const code = issueCode(phone, purpose);
   const r = await sendLoginCode(phone, code, CODE_MINUTES);
   return { ok: true, cooldown: 60, ...(r.dev ? { devCode: code } : {}) };
 });
@@ -294,6 +334,196 @@ route('POST', '/api/auth/sms/login', ({ body, auth }) => {
   });
 });
 
+/** 手机号 + 验证码 + 密码注册：新手机号注册并设置密码（支持升级当前访客保留数据） */
+route('POST', '/api/auth/sms/register', ({ body, auth }) => {
+  const phone = phoneOf(body.phone);
+  const password = validPasswordOf(body.password);
+  rateLimit('sms-register:' + auth.ip, 20, 3600_000);
+  if (findUserByIdentity('phone', phone)) throw new HttpError(409, '这个手机号已经注册过了，请直接登录');
+  if (!verifyCode(phone, 'login', String(body.code || ''))) throw new HttpError(400, '验证码不对或已过期');
+  return tx(sql(), () => {
+    if (findUserByIdentity('phone', phone)) throw new HttpError(409, '这个手机号已经注册过了，请直接登录');
+    let userId: string;
+    let claimed = false;
+    if (auth.token && getUser(auth.userId)?.anonymous && listIdentities(auth.userId).length === 0) {
+      addIdentity(auth.userId, 'phone', phone, { password, verified: true });
+      userId = auth.userId;
+      revokeAllSessions(userId);
+      claimed = true;
+    } else {
+      const user = createUser();
+      addIdentity(user.id, 'phone', phone, { password, verified: true });
+      acceptPrivacy(user.id, PRIVACY_VERSION);
+      userId = user.id;
+    }
+    makeRegistered(userId);
+    const s = createSession(userId, { client: auth.client, ip: auth.ip });
+    return { token: s.token, expiresAt: s.expiresAt, userId, created: true, claimed };
+  });
+});
+
+route('POST', '/api/auth/email/send', async ({ body, auth }) => {
+  const email = emailOf(body.email);
+  const purpose = purposeOf(body.purpose);
+  rateLimit('ip:' + auth.ip, 10, 3600_000);
+  rateLimit('email:' + email, 10, 86400_000);
+  if (purpose === 'bind') {
+    const u = auth.token ? getUser(auth.userId) : null;
+    if (!u || u.anonymous) throw new HttpError(403, '请先登录正式账号再绑定');
+    const owner = findUserByIdentity('email', email);
+    if (owner && owner.id !== u.id) throw new HttpError(409, '这个账号已经被绑定了');
+  }
+  if (purpose === 'reset_password') {
+    const owner = findUserByIdentity('email', email);
+    if (!owner) return { ok: true, cooldown: 60 };
+  }
+  if (production && !isEmailConfigured()) throw new HttpError(503, '邮件服务尚未开通');
+  const code = issueCode(email, purpose);
+  const r = await sendEmailCode(email, code, CODE_MINUTES, purpose, currentLocale());
+  return { ok: true, cooldown: 60, ...(r.dev ? { devCode: code } : {}) };
+});
+
+/** 邮箱 + 验证码 + 密码注册（支持升级当前访客保留数据） */
+route('POST', '/api/auth/email/register', ({ body, auth }) => {
+  const email = emailOf(body.email);
+  const password = validPasswordOf(body.password);
+  rateLimit('email-register:' + auth.ip, 20, 3600_000);
+  if (findUserByIdentity('email', email)) throw new HttpError(409, '这个邮箱已经注册过了，请直接登录');
+  if (!verifyCode(email, 'login', String(body.code || ''))) throw new HttpError(400, '验证码不对或已过期');
+  return tx(sql(), () => {
+    if (findUserByIdentity('email', email)) throw new HttpError(409, '这个邮箱已经注册过了，请直接登录');
+    let userId: string;
+    let claimed = false;
+    if (auth.token && getUser(auth.userId)?.anonymous && listIdentities(auth.userId).length === 0) {
+      addIdentity(auth.userId, 'email', email, { password, verified: true });
+      userId = auth.userId;
+      revokeAllSessions(userId);
+      claimed = true;
+    } else {
+      const user = createUser();
+      addIdentity(user.id, 'email', email, { password, verified: true });
+      acceptPrivacy(user.id, PRIVACY_VERSION);
+      userId = user.id;
+    }
+    makeRegistered(userId);
+    const s = createSession(userId, { client: auth.client, ip: auth.ip });
+    return { token: s.token, expiresAt: s.expiresAt, userId, created: true, claimed };
+  });
+});
+
+/** 邮箱验证码一键登录（未注册则自动建号，访客首次登录自动保留试用数据） */
+route('POST', '/api/auth/email/login', ({ body, auth }) => {
+  const email = emailOf(body.email);
+  rateLimit('login:' + auth.ip, 60, 3600_000);
+  if (!verifyCode(email, 'login', String(body.code || ''))) throw new HttpError(400, '验证码不对或已过期');
+  return tx(sql(), () => {
+    let userId: string;
+    let created = false;
+    let claimed = false;
+    const existing = findUserByIdentity('email', email);
+    if (existing) {
+      userId = existing.id;
+    } else if (auth.token && getUser(auth.userId)?.anonymous && listIdentities(auth.userId).length === 0) {
+      addIdentity(auth.userId, 'email', email, { verified: true });
+      userId = auth.userId;
+      revokeAllSessions(userId);
+      claimed = true;
+    } else {
+      const r = findOrCreateByIdentity('email', email);
+      userId = r.user.id;
+      created = r.created;
+      acceptPrivacy(userId, PRIVACY_VERSION);
+    }
+    makeRegistered(userId);
+    const s = createSession(userId, { client: auth.client, ip: auth.ip });
+    return { token: s.token, expiresAt: s.expiresAt, userId, created, claimed };
+  });
+});
+
+/** Sign in with Apple：验签 Apple identityToken，已注册则登录，新用户自动升级当前访客或建号 */
+route('POST', '/api/auth/apple', async ({ body, auth }) => {
+  rateLimit('apple-login:' + auth.ip, 30, 3600_000);
+  const identityToken = typeof body.identityToken === 'string' ? body.identityToken.trim() : '';
+  if (!identityToken) throw new HttpError(400, 'Apple 登录凭据无效');
+  const claims = await verifyAppleIdentityToken(identityToken);
+  const fullName = typeof body.fullName === 'string' ? body.fullName.trim().slice(0, 60) : '';
+  return tx(sql(), () => {
+    let userId: string;
+    let created = false;
+    let claimed = false;
+    const existing = findUserByIdentity('apple', claims.sub);
+    if (existing) {
+      userId = existing.id;
+    } else if (auth.token && getUser(auth.userId)?.anonymous && listIdentities(auth.userId).length === 0) {
+      addIdentity(auth.userId, 'apple', claims.sub, { verified: true, meta: { email: claims.email, fullName: fullName || undefined } });
+      userId = auth.userId;
+      revokeAllSessions(userId);
+      claimed = true;
+    } else {
+      const r = findOrCreateByIdentity('apple', claims.sub, { email: claims.email, fullName: fullName || undefined });
+      userId = r.user.id;
+      created = r.created;
+      acceptPrivacy(userId, PRIVACY_VERSION);
+    }
+    // Apple 首次授权若带回了已验证邮箱且该邮箱未被占用，顺便自动关联
+    if (claims.email && claims.emailVerified && !findUserByIdentity('email', claims.email)) {
+      addIdentity(userId, 'email', claims.email, { verified: true });
+    }
+    makeRegistered(userId);
+    if (fullName) {
+      withUser(userId, () => {
+        if (!db().profile.name) {
+          db().profile.name = fullName;
+          save();
+        }
+      });
+    }
+    const s = createSession(userId, { client: auth.client, ip: auth.ip });
+    return { token: s.token, expiresAt: s.expiresAt, userId, created, claimed };
+  });
+});
+
+/** 通过邮箱或手机验证码重置密码 */
+route('POST', '/api/auth/password/reset', ({ body, auth }) => {
+  const rawTarget = String(body.target || '').trim();
+  const isEmail = rawTarget.includes('@');
+  const target = isEmail ? emailOf(rawTarget) : phoneOf(rawTarget);
+  const password = validPasswordOf(body.password);
+  rateLimit('pw-reset-ip:' + auth.ip, 20, 3600_000);
+  rateLimit('pw-reset-target:' + target, 8, 3600_000);
+  if (!verifyCode(target, 'reset_password', String(body.code || ''))) {
+    throw new HttpError(400, '验证码不对或已过期');
+  }
+  if (!resetPasswordByIdentity(isEmail ? 'email' : 'phone', target, password)) {
+    throw new HttpError(404, '当前账号未绑定该邮箱或手机号');
+  }
+  return { ok: true };
+});
+
+/** 已登录账号绑定邮箱 */
+route('POST', '/api/account/bind/email', ({ body, auth }) => {
+  const u = auth.token ? getUser(auth.userId) : null;
+  if (!u || u.anonymous) throw new HttpError(403, '请先登录正式账号再绑定');
+  const email = emailOf(body.email);
+  rateLimit('bind:' + auth.userId, 15, 3600_000);
+  if (!verifyCode(email, 'bind', String(body.code || ''))) throw new HttpError(400, '验证码不对或已过期');
+  const password = typeof body.password === 'string' && body.password.trim() ? validPasswordOf(body.password) : undefined;
+  addIdentity(u.id, 'email', email, { password: hasPassword(u.id) ? undefined : password, verified: true });
+  return { ok: true };
+});
+
+/** 已登录账号绑定手机号 */
+route('POST', '/api/account/bind/phone', ({ body, auth }) => {
+  const u = auth.token ? getUser(auth.userId) : null;
+  if (!u || u.anonymous) throw new HttpError(403, '请先登录正式账号再绑定');
+  const phone = phoneOf(body.phone);
+  rateLimit('bind:' + auth.userId, 15, 3600_000);
+  if (!verifyCode(phone, 'bind', String(body.code || ''))) throw new HttpError(400, '验证码不对或已过期');
+  const password = typeof body.password === 'string' && body.password.trim() ? validPasswordOf(body.password) : undefined;
+  addIdentity(u.id, 'phone', phone, { password: hasPassword(u.id) ? undefined : password, verified: true });
+  return { ok: true };
+});
+
 // 仅升级已接受协议的当前访客，注册后设备标识和旧会话不再能访问账户。
 route('POST', '/api/auth/password/register', ({ body, auth }) => {
   rateLimit('pw-register:' + auth.ip, 15, 3600_000);
@@ -318,12 +548,12 @@ route('POST', '/api/auth/password/register', ({ body, auth }) => {
 });
 
 route('POST', '/api/auth/password/login', ({ body, auth }) => {
-  const username = String(body.username || '').trim().toLowerCase();
+  const identifier = String(body.identifier ?? body.username ?? '').trim();
   const password = String(body.password || '');
-  if (!username || !password) throw new HttpError(400, '请输入账号和密码');
+  if (!identifier || !password) throw new HttpError(400, '请输入账号和密码');
   rateLimit('pw-login:' + auth.ip, 30, 3600_000);
-  rateLimit('pw-login-u:' + username, 20, 3600_000);
-  const user = loginWithPassword(username, password);
+  rateLimit('pw-login-u:' + identifier.toLowerCase(), 20, 3600_000);
+  const user = loginWithPassword(identifier, password);
   if (!user) throw new HttpError(401, '账号或密码不正确');
   const s = createSession(user.id, { client: auth.client, ip: auth.ip });
   return { token: s.token, expiresAt: s.expiresAt, userId: user.id, created: false, claimed: false };
@@ -1182,13 +1412,15 @@ const server = createServer((req, res) => {
     const ip = (process.env.TRUST_PROXY === '1' && String(req.headers['x-real-ip'] || '')) || req.socket.remoteAddress || '';
     const auth: Auth = { userId: userId || '', token, ip, client: String(req.headers['user-agent'] || '').slice(0, 120) };
     if (!userId && url.pathname === '/api/public/records') return send(res, 200, { loggedIn: false });
-    if (!userId && url.pathname !== '/api/auth/anonymous' && url.pathname !== '/api/auth/password/login') {
+    const publicAuthPaths = ['/api/auth/anonymous', '/api/auth/password/login', '/api/auth/password/reset', '/api/auth/password/recover', '/api/auth/logout'];
+    const isPublicAuth = publicAuthPaths.includes(url.pathname) ||
+      ((url.pathname === '/api/auth/email/send' || url.pathname === '/api/auth/sms/send') && body.purpose === 'reset_password');
+    if (!userId && !isPublicAuth) {
       if (raw || AUTH_REQUIRED) return send(res, 401, { error: '登录已失效，请重新登录' });
       auth.userId = userId = defaultUserId();
     }
     const invoke = () => r.handler({ body, params, query: url.searchParams, auth });
-    if (url.pathname === '/api/auth/anonymous' || url.pathname === '/api/auth/password/login' || url.pathname === '/api/auth/logout' ||
-        (method === 'DELETE' && url.pathname === '/api/account')) return send(res, 200, await invoke());
+    if (isPublicAuth || (method === 'DELETE' && url.pathname === '/api/account')) return send(res, 200, await invoke());
     if (!userId) return send(res, 401, { error: '请先获取会话' });
     const beforeConsent = ['/api/account', '/api/account/privacy', '/api/export', '/api/reset'];
     if (AUTH_REQUIRED && !beforeConsent.includes(url.pathname) && !getUser(userId)?.privacyAcceptedAt) {

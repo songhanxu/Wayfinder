@@ -310,9 +310,11 @@ struct TodayView: View {
 
     @ViewBuilder
     private func habitSection(_ s: AppState) -> some View {
-        if !s.habits.isEmpty {
+        let weekday = DateUtil.diff(store.today, DateUtil.weekStart(store.today)) + 1
+        let habits = s.habits.filter { $0.weekdays?.contains(weekday) ?? true }
+        if !habits.isEmpty {
             Section {
-                ForEach(s.habits) { h in
+                ForEach(habits) { h in
                     let log = h.logs.first { $0.date == store.today }
                     // 三态：未记录 → 做到了 → 没做到 → 未记录
                     let nextDone: JSONValue = log == nil ? .b(true) : log!.done ? .b(false) : .null

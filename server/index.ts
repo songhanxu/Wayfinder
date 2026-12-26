@@ -124,6 +124,12 @@ route('GET', '/api/account', ({ auth }) => {
   };
 });
 
+function weekdays(value: unknown) {
+  if (!Array.isArray(value) || !value.length || !value.every(d => Number.isInteger(d) && d >= 1 && d <= 7))
+    throw new HttpError(400, '请至少选择一个有效星期');
+  return [...new Set<number>(value)].sort();
+}
+
 route('PUT', '/api/profile', ({ body }) => {
   const s = db();
   const p = body as Partial<Profile>;
@@ -132,6 +138,9 @@ route('PUT', '/api/profile', ({ body }) => {
   const money = (v: unknown, d: number | null) => (v === undefined ? d : typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null);
   s.profile = {
     ...s.profile,
+    availableDays: p.availableDays === undefined ? s.profile.availableDays : weekdays(p.availableDays),
+    timeWindow: p.timeWindow === undefined ? s.profile.timeWindow : str(p.timeWindow,40),
+    awayUntil: p.awayUntil === undefined ? s.profile.awayUntil : isDate(p.awayUntil) ? p.awayUntil : undefined,
     name: p.name !== undefined ? str(p.name, 40) : s.profile.name,
     occupation: p.occupation !== undefined ? str(p.occupation, 60) : s.profile.occupation,
     education: p.education !== undefined ? str(p.education, 60) : s.profile.education,
@@ -584,6 +593,18 @@ route('POST', '/api/goals/:id/edit-preview', async ({params,body}) => {
   return preview;
 });
 
+route('POST','/api/goals/:id/results',({params,body})=>{
+  const g = goalOf(params.id);
+  const value = str(body.value,200).trim();
+  if (body.baseline !== undefined) g.baseline = str(body.baseline,100).trim();
+  if (body.targetResult !== undefined) g.targetResult = str(body.targetResult,100).trim();
+  if (value && (g.results?.[0]?.value !== value || g.results[0].date !== today())) {
+    g.results = [{date:today(),value},...(g.results ?? [])];
+  }
+  save();
+  return g;
+});
+
 route('GET','/api/goals/:id/history',({params})=>{
   goalOf(params.id);
   const rows = sql().prepare('SELECT payload FROM plan_changes WHERE space_id=? AND applied IS NOT NULL ORDER BY rowid DESC LIMIT 10').all(spaceId());
@@ -934,7 +955,7 @@ route('DELETE', '/api/memory/:id', ({ params }) => {
 route('POST', '/api/habits', ({ body }) => {
   const title = str(body.title, 100).trim();
   if (!title) throw new HttpError(400, '请填写习惯');
-  const h: Habit = { id: uid('h_'), title, cue: str(body.cue, 100), target: str(body.target, 100), goalId: body.goalId || undefined, createdAt: today(), logs: [], redesigns: [] };
+  const h: Habit = { weekdays: body.weekdays ? weekdays(body.weekdays) : undefined, id: uid('h_'), title, cue: str(body.cue, 100), target: str(body.target, 100), goalId: body.goalId || undefined, createdAt: today(), logs: [], redesigns: [] };
   db().habits.push(h);
   save();
   return h;

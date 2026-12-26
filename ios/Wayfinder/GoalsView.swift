@@ -188,6 +188,9 @@ struct NewGoalSheet: View {
                     .pickerStyle(.segmented)
                     DatePicker(fixed ? "考试 / 截止日期" : "计划完成日期", selection: $deadline, in: Date().addingTimeInterval(86400)..., displayedComponents: .date)
                     Stepper("每周投入 \(Int(hours)) 小时", value: $hours, in: 1 ... 40)
+                    if let profile = store.state?.profile {
+                        NavigationLink("每周可用时间与休假") { AvailabilityView(profile: profile) }
+                    }
                     if totalAfterAdd > profileBudget {
                         Label {
                             Text("当前进行中目标已占 \(activeUsedHours.formatted()) 小时/周，加上本目标合计 \(totalAfterAdd.formatted()) 小时，超出你设定的每周 \(profileBudget.formatted()) 小时预算。")
@@ -291,6 +294,15 @@ struct GoalDetailView: View {
                 }
 
                 Section {
+                    NavigationLink {
+                        ResultsView(goal: g)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("实际成果 · \(g.results?.first?.value ?? "尚未测量")")
+                            Text("起点 \(g.baseline?.isEmpty == false ? g.baseline! : "未设置") → 目标 \(g.targetResult?.isEmpty == false ? g.targetResult! : "未设置")")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
                     Button("调整时间、重排或查看历史") { editingGoal = true }
                     if store.account?.canChat == true {
                         Button("和路书对话调整计划") { router.openPlanAdjust(goalId: g.id, goalTitle: g.title) }
@@ -681,6 +693,7 @@ private struct ScheduleBudgetSection: View {
 
     var body: some View {
         Section {
+            NavigationLink("可用时间与休假") { AvailabilityView(profile: state.profile) }
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("本周负荷 · 含积压及已做").font(.headline)
@@ -1133,12 +1146,19 @@ struct NewHabitSheet: View {
     @State private var title = ""
     @State private var cue = ""
     @State private var target = ""
+    @State private var days = Set(1...7)
+    @State private var goalId = ""
 
     var body: some View {
         NavigationStack {
             Form {
                 TextField("习惯，例如：早上 7:00 起床", text: $title)
                 TextField("在什么时候做，例如：刷完牙之后", text: $cue)
+                DayPicker(days: $days)
+                Picker("关联目标", selection: $goalId) {
+                    Text("独立习惯").tag("")
+                    ForEach(store.state?.goals ?? []) { g in Text(g.title).tag(g.id) }
+                }
                 TextField("怎样算做到，例如：07:00 前起床", text: $target)
             }
             .navigationTitle("新习惯")
@@ -1147,7 +1167,7 @@ struct NewHabitSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     AsyncButton {
-                        try await store.act("/habits", body: ["title": title, "cue": cue, "target": target])
+                        try await store.act("/habits", body: ["title": .s(title), "cue": .s(cue), "target": .s(target), "goalId": .s(goalId), "weekdays": .a(days.sorted().map { .n(Double($0)) })] as [String:JSONValue])
                         dismiss()
                     } label: { Text("创建").bold() }
                         .disabled(title.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -1180,6 +1200,105 @@ struct FactorsSection: View {
         }
         .task(id: store.state?.journals.count) {
             items = (try? await store.api.request("/goals/\(goalId)/factors", as: [Factor].self)) ?? []
+        }
+    }
+}
+
+private struct DayPicker: View {
+    @Binding var days: Set<Int>
+    var body: some View {
+        HStack {
+            ForEach(1...7, id: \.self) { day in
+                let name = ["一","二","三","四","五","六","日"][day - 1]
+                Button {
+                    if days.contains(day) {
+                        if days.count > 1 { days.remove(day) }
+                    } else { days.insert(day) }
+                } label: {
+                    Text(name).font(.subheadline).frame(maxWidth: .infinity, minHeight: 36)
+                        .background(days.contains(day) ? Color.wechat.opacity(0.16) : Color.clear, in: Circle())
+                        .foregroundStyle(days.contains(day) ? Color.wechatInk : Color.secondary)
+                }
+                .buttonStyle(.plain).accessibilityLabel("星期" + name)
+                .accessibilityValue(days.contains(day) ? "已选择" : "休息")
+            }
+        }
+    }
+}
+
+private struct AvailabilityView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    @State private var days: Set<Int>
+    @State private var window: String
+    @State private var away: Bool
+    @State private var until: Date
+    init(profile: Profile) {
+        _days = State(initialValue: Set(profile.availableDays ?? Array(1...7)))
+        _window = State(initialValue: profile.timeWindow ?? "")
+        let date = profile.awayUntil.map { DateUtil.parse($0) } ?? Date()
+        _away = State(initialValue: profile.awayUntil != nil && date >= Calendar.current.startOfDay(for: Date()))
+        _until = State(initialValue: date)
+    }
+    var body: some View {
+        Form {
+            Section("每周可用日") {
+                DayPicker(days: $days)
+                TextField("时段偏好，如工作日晚上（供 AI 参考）", text: $window)
+            }
+            Section {
+                Toggle("暂时休假", isOn: $away)
+                if away {
+                    DatePicker("休假至（含当天）", selection: $until, in: Calendar.current.startOfDay(for: Date())..., displayedComponents: .date)
+                }
+            } footer: { Text("对新计划、重新生成和后续续排生效。已有任务保持原安排，可在目标详情预览重排。") }
+        }
+        .navigationTitle("可用时间")
+        .toolbar {
+            AsyncButton {
+                try await store.act("/profile", method:"PUT", body:[
+                    "availableDays": .a(days.sorted().map { .n(Double($0)) }),
+                    "timeWindow": .s(window), "awayUntil": .s(away ? DateUtil.string(until) : "")
+                ] as [String: JSONValue])
+                dismiss()
+            } label: { Text("保存") }
+        }
+    }
+}
+
+private struct ResultsView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+    let goal: Goal
+    @State private var baseline: String
+    @State private var target: String
+    @State private var value = ""
+    init(goal: Goal) {
+        self.goal = goal
+        _baseline = State(initialValue: goal.baseline ?? "")
+        _target = State(initialValue: goal.targetResult ?? "")
+    }
+    var body: some View {
+        Form {
+            Section("如何判断目标达成") {
+                TextField("起点，例如雅思 5.5 分", text: $baseline)
+                TextField("目标，例如 7 分、跑进 30 分钟", text: $target)
+            }
+            Section("新增成果") { TextField("本次测量或交付成果", text: $value, axis: .vertical) }
+            Section("历史成果") {
+                let history = goal.results ?? []
+                if history.isEmpty { Text("还没有记录").foregroundStyle(.secondary) }
+                ForEach(history.indices, id: \.self) { i in
+                    LabeledContent(history[i].date, value: history[i].value)
+                }
+            }
+        }
+        .navigationTitle("实际成果")
+        .toolbar {
+            AsyncButton {
+                try await store.act("/goals/\(goal.id)/results", body:["baseline":baseline,"targetResult":target,"value":value])
+                dismiss()
+            } label: { Text("保存") }
         }
     }
 }

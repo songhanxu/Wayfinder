@@ -38,7 +38,7 @@ export function reviewOpening(date = today()): ReviewOpening {
     }
   }
   tasks.sort((a, b) => a.due.localeCompare(b.due));
-  const habits = s.habits.map((h) => {
+  const habits = s.habits.filter(h => !h.weekdays || h.weekdays.includes(diffDays(date,weekStart(date))+1)).map((h) => {
     const log = h.logs.find((l) => l.date === date);
     return { id: h.id, title: h.title, target: h.target, done: log ? log.done : null };
   });

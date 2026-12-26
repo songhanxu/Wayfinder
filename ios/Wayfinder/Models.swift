@@ -33,6 +33,9 @@ struct Permissions: Codable, Equatable {
 }
 
 struct Profile: Codable {
+    var availableDays: [Int]?
+    var timeWindow: String?
+    var awayUntil: String?
     var name: String
     var age: Double
     var occupation: String
@@ -155,6 +158,10 @@ struct Adjustment: Codable, Identifiable {
 }
 
 struct Goal: Codable, Identifiable {
+    struct Result: Codable { var date: String; var value: String }
+    var baseline: String?
+    var targetResult: String?
+    var results: [Result]?
     var keywords: [String]?
     var generationSource: String?
     var id: String
@@ -260,6 +267,8 @@ struct HabitLog: Codable, Hashable {
 }
 
 struct Habit: Codable, Identifiable {
+    var weekdays: [Int]?
+    var goalId: String?
     struct Redesign: Codable {
         var at: String
         var analysis: [String]

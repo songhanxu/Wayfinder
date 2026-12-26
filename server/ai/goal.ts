@@ -225,7 +225,31 @@ interface LLMPlan {
   milestones: { title: string; start: string; end: string; weekly: LLMWeekly[]; oneOff?: { title: string; due: string; estimateHours: number }[] }[];
 }
 
+// Never push a generated task into a different week or beyond the deadline.
+function openDay(profile: Profile, due: string, start: string, end: string) {
+  const ws = weekStart(due);
+  return (profile.availableDays ?? [1,2,3,4,5,6,7]).map(n => addDays(ws,n-1))
+    .filter(d => d >= start && d <= end && (!profile.awayUntil || d > profile.awayUntil))
+    .sort((a,b)=>Math.abs(diffDays(a,due))-Math.abs(diffDays(b,due)))[0];
+}
+
 export async function planGoal(input: GoalInput, profile: Profile, generateJSON: GenerateJSON = chatJSON): Promise<Goal> {
+  const goal = await generateGoal(input,profile,generateJSON);
+  if (!profile.availableDays && !profile.awayUntil) return goal;
+  const before = goal.tasks.length;
+  goal.tasks = goal.tasks.filter(t=>{
+    const day = openDay(profile,t.due,today(),goal.deadline);
+    if (!day) return false;
+    t.due = day;
+    t.milestoneId = goal.milestones.find(m=>day>=m.start && day<=m.end)?.id ?? t.milestoneId;
+    return true;
+  }).sort((a,b)=>a.due.localeCompare(b.due));
+  if (!goal.tasks.length) throw Object.assign(new Error('期限内没有可用排期，请调整每周可用日或休假日期'), {status:400});
+  if (before > goal.tasks.length) goal.feasibility.risks.unshift('因休假或无可用日，未安排 '+(before-goal.tasks.length)+' 项，请核对范围');
+  return goal;
+}
+
+async function generateGoal(input: GoalInput, profile: Profile, generateJSON: GenerateJSON = chatJSON): Promise<Goal> {
   const base = buildFallback(input, profile);
   const start = today();
   const llm = await generateJSON<LLMPlan>(
@@ -239,7 +263,7 @@ export async function planGoal(input: GoalInput, profile: Profile, generateJSON:
 - 任务要具体可验证（动词开头，有数量或产出），estimateHours 为小时数。
 - keywords 给出 8-12 个用户在日常聊天中提到进展时可能用到的短词（2-4 个字，例如“精听”“模考”）。
 输出格式：{"feasibility":{"score":0,"verdict":"","strengths":[],"gaps":[],"risks":[]},"keywords":[],"milestones":[{"title":"","start":"","end":"","weekly":[{"title":"","estimateHours":1,"weekday":2}],"oneOff":[{"title":"","due":"","estimateHours":2}]}]}`,
-    `${userContext(input.title)}\n\n目标：${input.title}\n动机：${input.why || '未说明'}\n截止日期：${input.deadline}（${base.deadlineType === 'fixed' ? '固定日期，不能改' : '可以调整'}）\n每周计划投入：${base.weeklyHours} 小时\n今天：${start}（周${'日一二三四五六'[parse(start).getDay()]}）`,
+    `${userContext(input.title)}\n\n目标：${input.title}\n动机：${input.why || '未说明'}\n截止日期：${input.deadline}（${base.deadlineType === 'fixed' ? '固定日期，不能改' : '可以调整'}）\n可用日：${profile.availableDays?.join(",") || "不限"}，时段：${profile.timeWindow || "不限"}，每周计划投入：${base.weeklyHours} 小时\n今天：${start}（周${'日一二三四五六'[parse(start).getDay()]}）`,
   );
   const goalId = uid('g_');
   const plan = llm ? sanitizePlan(llm, goalId, start, input.deadline, base.weeklyHours) : null;
@@ -441,6 +465,12 @@ export function rollPlans(at = today()) {
       const week = g.tasks.filter(t=>weekStart(t.due)===ws);
       let budget = g.weeklyHours - week.reduce((n,t)=>n+(t.rescheduled ? 0 : t.estimateHours),0);
       const add = (m: Milestone, due: string, title: string, hours: number) => {
+        const profile = db().profile;
+        if (profile.availableDays || profile.awayUntil) {
+          const day = openDay(profile,due,start > m.start ? start : m.start,end < m.end ? end : m.end);
+          if (!day) return;
+          due = day;
+        }
         if (budget < 0.25 || due < start || due > end || due < m.start || due > m.end ||
             week.some(t=>t.due===due && t.title===title)) return;
         const estimateHours = Math.min(hours,budget);

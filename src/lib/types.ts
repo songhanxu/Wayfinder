@@ -12,6 +12,9 @@ export interface Permissions {
 }
 
 export interface Profile {
+  availableDays?: number[];
+  timeWindow?: string;
+  awayUntil?: string;
   name: string;
   age: number;
   occupation: string;
@@ -114,6 +117,9 @@ export interface Adjustment {
 }
 
 export interface Goal {
+  baseline?: string;
+  targetResult?: string;
+  results?: {date: string; value: string}[];
   previewId?: string;
   generationSource?: 'ai' | 'rules';
   plannedThrough?: string;
@@ -191,6 +197,7 @@ export interface HabitLog {
 }
 
 export interface Habit {
+  weekdays?: number[];
   id: ID;
   title: string;
   /** 触发场景，例如“刷牙之后” */

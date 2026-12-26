@@ -889,3 +889,21 @@ test('first action keeps total effort and rejects repeated split',async t=>{
   assert.equal(next.tasks.find(x=>x.id===task.id).estimateHours+next.tasks[0].estimateHours,hours);
   await api(path,token,{hours},'POST',409);
 });
+
+test('availability, vacation, outcome history and weekday habits',async t=>{
+  const {api,guest}=await start(t);
+  const {token}=await guest();
+  const {today}=await api('state',token);
+  const {addDays,diffDays,weekStart}=await import('../src/lib/date.ts');
+  const awayUntil=addDays(today,7);
+  await api('profile',token,{availableDays:[]},'PUT',400);
+  await api('profile',token,{availableDays:[6,7],awayUntil},'PUT');
+  const g=await api('goals',token,{title:'考试',deadline:addDays(today,45),weeklyHours:6});
+  assert.ok(g.tasks.length && g.tasks.every(x=>x.due>awayUntil && diffDays(x.due,weekStart(x.due))>=5));
+  for(const value of ['6','6.5','6.5']) await api('goals/'+g.id+'/results',token,{baseline:'5',targetResult:'7',value});
+  const saved=(await api('state',token)).state.goals[0];
+  assert.deepEqual(saved.results.map(r=>r.value),['6.5','6']);
+  await api('habits',token,{title:'朗读',goalId:g.id,weekdays:[1]});
+  assert.equal((await api('review/opening?date='+weekStart(today),token)).habits.length,1);
+  assert.equal((await api('review/opening?date='+addDays(weekStart(today),1),token)).habits.length,0);
+});
